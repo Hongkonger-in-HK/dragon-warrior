@@ -1,0 +1,14 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/tile_runtime.gd" id="1_tile"]
+[ext_resource type="Script" path="res://scripts/castle_csg.gd" id="2_castle"]
+
+[node name="TileNE" type="Node3D"]
+script = ExtResource("1_tile")
+tile_key = "NE"
+statue_color = Color(0.9, 0.2, 0.15, 1)
+
+[node name="StatueMarker" type="Marker3D" parent="."]
+
+[node name="Castle" type="Node3D" parent="."]
+script = ExtResource("2_castle")

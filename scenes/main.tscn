@@ -1,0 +1,19 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/game_manager.gd" id="1_gm"]
+[ext_resource type="PackedScene" path="res://scenes/level/level_easy.tscn" id="2_level"]
+[ext_resource type="PackedScene" path="res://scenes/ui/touch_controls.tscn" id="3_touch"]
+
+[node name="Main" type="Node"]
+script = ExtResource("1_gm")
+
+[node name="LevelRoot" type="Node3D" parent="."]
+
+[node name="LevelEasy" parent="LevelRoot" instance=ExtResource("2_level")]
+
+[node name="CutsceneCamera" type="Camera3D" parent="."]
+transform = Transform3D(0.866025, -0.353553, 0.353553, 0, 0.707107, 0.707107, -0.5, -0.612372, 0.612372, 8, 10, 6)
+current = false
+fov = 55.0
+
+[node name="TouchControls" parent="." instance=ExtResource("3_touch")]

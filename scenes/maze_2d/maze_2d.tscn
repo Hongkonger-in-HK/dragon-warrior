@@ -1,0 +1,122 @@
+[gd_scene load_steps=2 format=3 uid="uid://dwmaze2dv0"]
+
+[ext_resource type="Script" path="res://scripts/maze_2d_game.gd" id="1_game"]
+
+[node name="Maze2D" type="Node2D"]
+script = ExtResource("1_game")
+
+[node name="MazeLayer" type="Node2D" parent="."]
+
+[node name="Fortress" type="Sprite2D" parent="."]
+z_index = 2
+
+[node name="LandmarksLayer" type="Node2D" parent="."]
+z_index = 3
+
+[node name="FogLayer" type="Node2D" parent="."]
+z_index = 5
+
+[node name="FogSprite" type="Sprite2D" parent="FogLayer"]
+z_index = 5
+centered = false
+
+[node name="Dragon" type="Sprite2D" parent="."]
+z_index = 10
+
+[node name="Camera2D" type="Camera2D" parent="."]
+position_smoothing_enabled = true
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="HintLabel" type="Label" parent="UI"]
+offset_left = 16.0
+offset_top = 12.0
+offset_right = 800.0
+offset_bottom = 40.0
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 1)
+theme_override_constants/outline_size = 4
+theme_override_font_sizes/font_size = 16
+text = "Joystick to move · Search statue · Reach fortress to win"
+
+[node name="Minimap" type="TextureRect" parent="UI"]
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -156.0
+offset_top = 12.0
+offset_right = -12.0
+offset_bottom = 156.0
+grow_horizontal = 0
+mouse_filter = 2
+expand_mode = 1
+stretch_mode = 5
+
+[node name="WinPanel" type="Control" parent="UI"]
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+
+[node name="Dim" type="ColorRect" parent="UI/WinPanel"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0, 0, 0, 0.45)
+
+[node name="WinLabel" type="Label" parent="UI/WinPanel"]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -240.0
+offset_top = -100.0
+offset_right = 240.0
+offset_bottom = -20.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_colors/font_color = Color(1, 0.92, 0.2, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 1)
+theme_override_constants/outline_size = 8
+theme_override_font_sizes/font_size = 42
+text = "You Win"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="NextLevelButton" type="Button" parent="UI/WinPanel"]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -140.0
+offset_top = 0.0
+offset_right = 140.0
+offset_bottom = 48.0
+grow_horizontal = 2
+grow_vertical = 2
+disabled = true
+theme_override_font_sizes/font_size = 22
+text = "Next Level"
+
+[node name="ReturnButton" type="Button" parent="UI/WinPanel"]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -140.0
+offset_top = 60.0
+offset_right = 140.0
+offset_bottom = 108.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_font_sizes/font_size = 22
+text = "Return to Main Menu"
