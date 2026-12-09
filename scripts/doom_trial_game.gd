@@ -140,6 +140,25 @@ var _touch_attack_held: bool = false
 const TOUCH_DEADZONE := 18.0
 const TOUCH_MAX_PULL := 96.0
 
+## Step 1 FPS feel: smooth velocity, circle wall slide, bob, sway, recoil/shake, mouse fire.
+var _player_vel: Vector3 = Vector3.ZERO
+var _bob_phase: float = 0.0
+var _bob_amount: float = 0.0
+var _cam_shake: float = 0.0
+var _cam_recoil_pitch: float = 0.0
+var _cam_roll: float = 0.0
+var _cam_fov_cur: float = Cfg.FOV_HERO
+var _cam_fov_target: float = Cfg.FOV_HERO
+var _sway_x: float = 0.0
+var _sway_y: float = 0.0
+var _last_yaw: float = 0.0
+var _mouse_fire_held: bool = false
+var _rmb_look_held: bool = false
+var _is_sprinting: bool = false
+var _transition_banner: Label = null
+var _transition_timer: float = 0.0
+const SWORD_BASE_POS := Vector3(0.42, -0.48, -0.82)
+
 
 func _ready() -> void:
 	var lid: int = int(Cfg.selected_level_id)
@@ -263,6 +282,68 @@ func _can_walk(row: int, col: int, kind: String) -> bool:
 func _can_walk_pos(pos: Vector3, kind: String) -> bool:
 	var cell := _world_to_cell(pos)
 	return _can_walk(cell.x, cell.y, kind)
+
+
+func _can_walk_circle(pos: Vector3, radius: float, kind: String) -> bool:
+	## Exact circle-vs-cell-AABB check against neighboring non-walkable cells.
+	var center := _world_to_cell(pos)
+	if not _can_walk(center.x, center.y, kind):
+		return false
+	var r2 := radius * radius
+	for dr in range(-1, 2):
+		for dc in range(-1, 2):
+			var rr: int = center.x + dr
+			var cc: int = center.y + dc
+			if _can_walk(rr, cc, kind):
+				continue
+			var min_x := float(cc) * Cfg.CELL_M
+			var max_x := min_x + Cfg.CELL_M
+			var min_z := float(rr) * Cfg.CELL_M
+			var max_z := min_z + Cfg.CELL_M
+			var cx := clampf(pos.x, min_x, max_x)
+			var cz := clampf(pos.z, min_z, max_z)
+			var dx := pos.x - cx
+			var dz := pos.z - cz
+			if dx * dx + dz * dz < r2:
+				return false
+	return true
+
+
+func _resolve_player_move(cur_pos: Vector3, delta_move: Vector3, kind: String) -> Vector3:
+	## Axis-separated slide with circle margin + gentle corner push-out so the player never clips or snags.
+	var radius := Cfg.PLAYER_RADIUS
+	var out := cur_pos
+	var try_x := Vector3(cur_pos.x + delta_move.x, cur_pos.y, cur_pos.z)
+	if _can_walk_circle(try_x, radius, kind):
+		out.x = try_x.x
+	var try_z := Vector3(out.x, cur_pos.y, cur_pos.z + delta_move.z)
+	if _can_walk_circle(try_z, radius, kind):
+		out.z = try_z.z
+	## Push gently away from any overlapped wall AABB (e.g., tight spawn or corner brush).
+	var center := _world_to_cell(out)
+	var r2 := radius * radius
+	for dr in range(-1, 2):
+		for dc in range(-1, 2):
+			var rr: int = center.x + dr
+			var cc: int = center.y + dc
+			if _can_walk(rr, cc, kind):
+				continue
+			var min_x := float(cc) * Cfg.CELL_M
+			var max_x := min_x + Cfg.CELL_M
+			var min_z := float(rr) * Cfg.CELL_M
+			var max_z := min_z + Cfg.CELL_M
+			var cx := clampf(out.x, min_x, max_x)
+			var cz := clampf(out.z, min_z, max_z)
+			var dx := out.x - cx
+			var dz := out.z - cz
+			var d2 := dx * dx + dz * dz
+			if d2 > 0.00001 and d2 < r2:
+				var d := sqrt(d2)
+				var push := (radius - d)
+				var cand := Vector3(out.x + (dx / d) * push, out.y, out.z + (dz / d) * push)
+				if _can_walk_pos(cand, kind):
+					out = cand
+	return out
 
 
 func _is_surface_wall(row: int, col: int) -> bool:
@@ -940,10 +1021,15 @@ func _spawn_hit_fx(kind: String, style: String, at: Vector3, yaw: float, reason:
 		_smoke_last_fx.pop_front()
 
 
+func _add_cam_shake(amount: float) -> void:
+	_cam_shake = minf(1.0, _cam_shake + amount)
+
+
 func _spawn_hurt_flash() -> void:
-	## Player-vessel hit: brief red flash on muzzle overlay.
+	## Player-vessel hit: brief red flash on muzzle overlay + camera hit shake.
 	if muzzle_flash:
-		muzzle_flash.color = Color(1.0, 0.15, 0.1, 0.45)
+		muzzle_flash.color = Color(1.0, 0.15, 0.1, 0.48)
+	_add_cam_shake(0.38)
 
 
 func _add_multimesh(parent: Node3D, name_s: String, xforms: Array, size: Vector3, mat: Material) -> void:
@@ -1129,23 +1215,21 @@ func _nearest_wall_center_dist_xz(pos: Vector3) -> float:
 
 
 func _update_tree_wall_near_overlay() -> void:
+	## Replaced by smooth circle wall-radius collision (Cfg.PLAYER_RADIUS) so walls never blind the viewport.
 	if tree_wall_overlay == null or not is_instance_valid(tree_wall_overlay):
 		return
-	var u := _get_unit(control_uid)
-	if u.is_empty() or not u.get("alive", false):
-		tree_wall_overlay.visible = false
+	tree_wall_overlay.visible = false
+	tree_wall_overlay.modulate.a = 0.0
+
+
+func _show_transition_banner(msg: String, dur: float = 2.4, color: Color = Color(1.0, 0.88, 0.3)) -> void:
+	if _transition_banner == null or not is_instance_valid(_transition_banner):
 		return
-	var body: CharacterBody3D = u.get("body")
-	if body == null or not is_instance_valid(body):
-		tree_wall_overlay.visible = false
-		return
-	var d: float = _nearest_wall_center_dist_xz(body.global_position)
-	var near: bool = d <= Cfg.WALL_NEAR_FULL_TREE_M
-	tree_wall_overlay.visible = near
-	if near:
-		tree_wall_overlay.modulate.a = 1.0
-	else:
-		tree_wall_overlay.modulate.a = 0.0
+	_transition_banner.text = msg
+	_transition_banner.add_theme_color_override("font_color", color)
+	_transition_banner.modulate.a = 1.0
+	_transition_banner.visible = true
+	_transition_timer = dur
 
 
 func _setup_ui() -> void:
@@ -1176,7 +1260,7 @@ func _setup_ui() -> void:
 	hint_label.offset_bottom = -8
 	hint_label.add_theme_font_size_override("font_size", 16)
 	hint_label.add_theme_color_override("font_color", Color(0.85, 0.85, 0.75))
-	hint_label.text = "WASD/drag move · Arrows/Mouse/drag look · Space/Attack shoot · Reach castle or wipe enemies"
+	hint_label.text = "WASD/Arrows move · Shift sprint · Click for mouse look · Left-Click/Space attack · Esc pause"
 	layer.add_child(hint_label)
 	crosshair = ColorRect.new()
 	crosshair.name = "Crosshair"
@@ -1198,6 +1282,24 @@ func _setup_ui() -> void:
 	muzzle_flash.anchor_bottom = 1.0
 	muzzle_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(muzzle_flash)
+	_transition_banner = Label.new()
+	_transition_banner.name = "TransitionBanner"
+	_transition_banner.anchor_left = 0.5
+	_transition_banner.anchor_top = 0.28
+	_transition_banner.anchor_right = 0.5
+	_transition_banner.anchor_bottom = 0.28
+	_transition_banner.offset_left = -360
+	_transition_banner.offset_top = -28
+	_transition_banner.offset_right = 360
+	_transition_banner.offset_bottom = 28
+	_transition_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_transition_banner.add_theme_font_size_override("font_size", 30)
+	_transition_banner.add_theme_color_override("font_color", Color(1.0, 0.88, 0.3))
+	_transition_banner.add_theme_color_override("font_outline_color", Color(0, 0, 0))
+	_transition_banner.add_theme_constant_override("outline_size", 6)
+	_transition_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_transition_banner.visible = false
+	layer.add_child(_transition_banner)
 	result_panel = Control.new()
 	result_panel.name = "ResultPanel"
 	result_panel.visible = false
@@ -1483,6 +1585,21 @@ func _possess(uid: int) -> void:
 		_face_open_corridor()
 	else:
 		_face_open_corridor()
+	_player_vel = Vector3.ZERO
+	_bob_amount = 0.0
+	_cam_roll = 0.0
+	_cam_recoil_pitch = 0.0
+	_last_yaw = _yaw
+	if str(u["kind"]) == "dragon":
+		_cam_fov_target = Cfg.FOV_DRAGON
+		_cam_fov_cur = 92.0
+		_add_cam_shake(0.45)
+		if muzzle_flash:
+			muzzle_flash.color = Color(1.0, 0.72, 0.18, 0.55)
+		_show_transition_banner("HERO FALLEN — YOU CONTROL THE DRAGON!", 2.8, Color(1.0, 0.85, 0.25))
+	else:
+		_cam_fov_target = Cfg.FOV_HERO
+		_cam_fov_cur = Cfg.FOV_HERO
 	_sync_camera()
 	_ensure_view_sword()
 	## Hero FP shows sword; dragon control hides sword (breath FX on attack instead).
@@ -1523,8 +1640,8 @@ func _ensure_view_sword() -> void:
 	view_sword = Node3D.new()
 	view_sword.name = "ViewSword"
 	cam.add_child(view_sword)
-	## Screen-space-ish viewmodel: sit lower-right in front of lens (no billboard).
-	view_sword.position = Vector3(0.42, -0.48, -0.85)
+	## Screen-space-ish viewmodel: sit lower-right in front of lens (no billboard, no wall clip).
+	view_sword.position = SWORD_BASE_POS
 	view_sword.rotation_degrees = Vector3(0.0, 0.0, 0.0)
 	view_sword_spr = Sprite3D.new()
 	view_sword_spr.name = "BladeSprite"
@@ -1532,6 +1649,8 @@ func _ensure_view_sword() -> void:
 	view_sword_spr.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 	view_sword_spr.pixel_size = 0.00155
 	view_sword_spr.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
+	view_sword_spr.no_depth_test = true
+	view_sword_spr.render_priority = 10
 	view_sword_spr.texture = _sword_tex(VIEW_SWORD_IDLE)
 	view_sword_spr.modulate = Color(1, 1, 1, 1)
 	view_sword.add_child(view_sword_spr)
@@ -1540,6 +1659,8 @@ func _ensure_view_sword() -> void:
 	view_sword_slash.centered = true
 	view_sword_slash.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 	view_sword_slash.pixel_size = 0.0017
+	view_sword_slash.no_depth_test = true
+	view_sword_slash.render_priority = 11
 	view_sword_slash.texture = _sword_tex(VIEW_SWORD_SLASH_FX)
 	view_sword_slash.position = Vector3(-0.05, 0.12, -0.08)
 	view_sword_slash.visible = false
@@ -1633,9 +1754,20 @@ func _tick_sword(delta: float) -> void:
 		return
 	if view_sword_spr == null or not is_instance_valid(view_sword_spr):
 		return
+	## Idle breathing + figure-8 walk bob + turn lag sway.
+	var breath := sin(_elapsed * 2.2) * 0.008
+	var walk_x := cos(_bob_phase * 0.5) * 0.022 * _bob_amount
+	var walk_y := absf(sin(_bob_phase * 0.5)) * -0.026 * _bob_amount
+	var yaw_delta := wrapf(_yaw - _last_yaw, -PI, PI)
+	_last_yaw = _yaw
+	var target_sway_x := clampf(yaw_delta * 1.1, -0.055, 0.055)
+	_sway_x = lerpf(_sway_x, target_sway_x, minf(1.0, delta * 10.0))
+	_sway_y = lerpf(_sway_y, clampf(-_cam_recoil_pitch * 0.4, -0.04, 0.04), minf(1.0, delta * 12.0))
+	var base_pos := SWORD_BASE_POS + Vector3(walk_x + _sway_x, breath + walk_y + _sway_y, 0.0)
 	if _sword_swing_t <= 0.0:
 		view_sword_spr.texture = _sword_tex(VIEW_SWORD_IDLE)
-		view_sword.rotation_degrees = Vector3(0.0, 0.0, 0.0)
+		view_sword.position = base_pos
+		view_sword.rotation_degrees = Vector3(0.0, 0.0, -_sway_x * 90.0)
 		if view_sword_slash != null and is_instance_valid(view_sword_slash):
 			view_sword_slash.visible = false
 		return
@@ -1651,9 +1783,10 @@ func _tick_sword(delta: float) -> void:
 	if view_sword_slash != null and is_instance_valid(view_sword_slash):
 		view_sword_slash.visible = (t >= 0.22 and t <= 0.72)
 		view_sword_slash.modulate.a = 1.0 if (t >= 0.30 and t <= 0.55) else 0.65
-	## Subtle cam-local bob during slash (art carries pose; keep motion light).
+	## Dynamic forward lunge + arc rotation during slash.
 	var slash := sin(clampf(t, 0.0, 1.0) * PI)
-	view_sword.rotation_degrees = Vector3(-8.0 * slash, -12.0 * slash, 6.0 * slash)
+	view_sword.position = base_pos + Vector3(-0.07 * slash, 0.03 * slash, -0.06 * slash)
+	view_sword.rotation_degrees = Vector3(-10.0 * slash, -14.0 * slash, 8.0 * slash)
 
 
 func _ensure_test_cube() -> void:
@@ -1670,9 +1803,28 @@ func _sync_camera() -> void:
 	var body: CharacterBody3D = u["body"]
 	if body == null or not is_instance_valid(body):
 		return
-	var eye := body.global_position + Vector3(0, Cfg.EYE_H, 0)
+	var eye_h := Cfg.EYE_H_DRAGON if str(u["kind"]) == "dragon" else Cfg.EYE_H
+	var basis_y := Basis(Vector3.UP, _yaw)
+	var bob_y := sin(_bob_phase) * Cfg.BOB_AMP_Y * _bob_amount
+	var bob_x := cos(_bob_phase * 0.5) * Cfg.BOB_AMP_X * _bob_amount
+	var shake_sq := _cam_shake * _cam_shake
+	var shake_off := Vector3.ZERO
+	var shake_roll := 0.0
+	if shake_sq > 0.0005:
+		shake_off = Vector3(
+			sin(_elapsed * 63.0) * 0.07 * shake_sq,
+			cos(_elapsed * 79.0) * 0.07 * shake_sq,
+			0.0
+		)
+		shake_roll = sin(_elapsed * 53.0) * deg_to_rad(2.6) * shake_sq
+	var eye := body.global_position + Vector3(0.0, eye_h + bob_y + shake_off.y, 0.0) + basis_y.x * (bob_x + shake_off.x)
 	cam.global_position = eye
-	cam.rotation = Vector3(_pitch, _yaw, 0.0)
+	cam.rotation = Vector3(
+		clampf(_pitch + _cam_recoil_pitch, deg_to_rad(-60.0), deg_to_rad(50.0)),
+		_yaw,
+		_cam_roll + shake_roll
+	)
+	cam.fov = _cam_fov_cur
 	if not cam.is_current():
 		cam.make_current()
 
@@ -1766,8 +1918,20 @@ func _touch_update_from_pos(screen_pos: Vector2) -> void:
 	_touch_look = fx
 
 
+func _clear_held_inputs() -> void:
+	_mouse_fire_held = false
+	_rmb_look_held = false
+	_touch_attack_held = false
+	_touch_clear()
+
+
+func _notification(what: int) -> void:
+	if what == MainLoop.NOTIFICATION_APPLICATION_FOCUS_OUT or what == Window.NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_clear_held_inputs()
+
+
 func _handle_touch_drag_input(event: InputEvent) -> bool:
-	## Returns true if event consumed as Doom drag control.
+	## Returns true if event consumed as touch drag control (real touch screens only).
 	if event is InputEventScreenTouch:
 		var st := event as InputEventScreenTouch
 		if st.pressed:
@@ -1787,27 +1951,6 @@ func _handle_touch_drag_input(event: InputEvent) -> bool:
 		if sd.index == _touch_index:
 			_touch_update_from_pos(sd.position)
 			return true
-	## Desktop / mouse-emulated drag when pointer not captured (iPad desktop mode / debug).
-	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		var mb := event as InputEventMouseButton
-		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-			return false
-		if mb.pressed:
-			if _touch_index >= 0:
-				return false
-			if _touch_pos_blocked(mb.position):
-				return false
-			_touch_index = 0
-			_touch_origin = mb.position
-			_touch_update_from_pos(mb.position)
-			return true
-		elif _touch_index == 0:
-			_touch_clear()
-			return true
-	elif event is InputEventMouseMotion and _touch_index == 0 and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
-		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
-			_touch_update_from_pos((event as InputEventMouseMotion).position)
-			return true
 	return false
 
 
@@ -1817,20 +1960,48 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _handle_touch_drag_input(event):
 		get_viewport().set_input_as_handled()
 		return
-	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		var m: InputEventMouseMotion = event
-		_yaw -= m.relative.x * Cfg.MOUSE_SENS
-		_pitch -= m.relative.y * Cfg.MOUSE_SENS
-		_pitch = clampf(_pitch, deg_to_rad(-60.0), deg_to_rad(45.0))
-	## Esc opens the shared pause menu (releases the mouse); not a capture toggle.
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and _touch_index < 0:
-			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if event is InputEventMouseMotion:
+		var m := event as InputEventMouseMotion
+		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or _rmb_look_held:
+			_yaw -= m.relative.x * Cfg.MOUSE_SENS
+			_pitch -= m.relative.y * Cfg.MOUSE_SENS
+			_pitch = clampf(_pitch, deg_to_rad(-55.0), deg_to_rad(45.0))
+			return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		## Ignore touch-emulated mouse clicks so mobile taps never trigger desktop pointer lock.
+		if mb.device == InputEvent.DEVICE_ID_EMULATION:
+			return
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if mb.pressed and not _touch_pos_blocked(mb.position):
+				_rmb_look_held = true
+			elif not mb.pressed:
+				_rmb_look_held = false
+			return
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if not mb.pressed:
+				_mouse_fire_held = false
+				return
+			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+				_mouse_fire_held = true
+				_try_shoot()
+			elif _touch_index < 0 and not _touch_pos_blocked(mb.position):
+				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _physics_process(delta: float) -> void:
 	_elapsed += delta
 	_shoot_cd = maxf(0.0, _shoot_cd - delta)
+	_cam_shake = maxf(0.0, _cam_shake - delta * 2.6)
+	_cam_recoil_pitch = lerpf(_cam_recoil_pitch, 0.0, minf(1.0, delta * 14.0))
+	var want_fov := _cam_fov_target + (Cfg.FOV_SPRINT_BONUS if _is_sprinting else 0.0)
+	_cam_fov_cur = lerpf(_cam_fov_cur, want_fov, minf(1.0, delta * 8.0))
+	if _transition_timer > 0.0 and _transition_banner != null and is_instance_valid(_transition_banner):
+		_transition_timer = maxf(0.0, _transition_timer - delta)
+		if _transition_timer <= 0.0:
+			_transition_banner.visible = false
+		elif _transition_timer < 0.6:
+			_transition_banner.modulate.a = clampf(_transition_timer / 0.6, 0.0, 1.0)
 	_tick_sword(delta)
 	_tick_fx_nodes(delta)
 	if muzzle_flash and muzzle_flash.color.a > 0.0:
@@ -1852,9 +2023,11 @@ func _physics_process(delta: float) -> void:
 func _drive_player(delta: float) -> void:
 	var u := _get_unit(control_uid)
 	if u.is_empty() or not u["alive"]:
+		_player_vel = Vector3.ZERO
+		_is_sprinting = false
 		return
 	var body: CharacterBody3D = u["body"]
-	## Keyboard turn (arrows / Q E) + touch drag look (left/right pull).
+	## Keyboard turn (Left/Right arrows / Q E) + touch drag look (left/right pull).
 	var turn := 0.0
 	if Input.is_physical_key_pressed(KEY_LEFT) or Input.is_physical_key_pressed(KEY_Q):
 		turn += 1.0
@@ -1863,36 +2036,57 @@ func _drive_player(delta: float) -> void:
 	turn += _touch_look
 	_yaw += turn * Cfg.TURN_SPEED * delta
 	body.rotation.y = _yaw
-	_sync_camera()
+
 	var wish := Vector3.ZERO
+	var strafe_input := 0.0
 	var basis_y := Basis(Vector3.UP, _yaw)
-	if Input.is_physical_key_pressed(KEY_W):
+	if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):
 		wish -= basis_y.z
-	if Input.is_physical_key_pressed(KEY_S):
+	if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
 		wish += basis_y.z
 	if Input.is_physical_key_pressed(KEY_A):
 		wish -= basis_y.x
+		strafe_input -= 1.0
 	if Input.is_physical_key_pressed(KEY_D):
 		wish += basis_y.x
+		strafe_input += 1.0
 	## Touch drag: pull up = forward, pull down = back (hold continuous).
 	if _touch_fwd > 0.05:
 		wish -= basis_y.z * _touch_fwd
 	elif _touch_fwd < -0.05:
 		wish += basis_y.z * (-_touch_fwd)
 	wish.y = 0.0
-	if wish.length() > 0.01:
-		wish = wish.normalized() * Cfg.MOVE_SPEED
+	var has_wish := wish.length() > 0.01
+	_is_sprinting = has_wish and Input.is_physical_key_pressed(KEY_SHIFT)
+	var max_spd := Cfg.MOVE_SPEED * (Cfg.SPRINT_MULT if _is_sprinting else 1.0)
+	var target_vel := wish.normalized() * max_spd if has_wish else Vector3.ZERO
+	var rate := Cfg.PLAYER_ACCEL if has_wish else Cfg.PLAYER_DECEL
+	_player_vel = _player_vel.lerp(target_vel, minf(1.0, delta * rate))
+	if not has_wish and _player_vel.length() < 0.05:
+		_player_vel = Vector3.ZERO
+
 	var kind := str(u["kind"])
-	var try_pos: Vector3 = body.position + Vector3(wish.x, 0, wish.z) * delta
-	## Axis-separated grid collision (no StaticBody walls).
-	var x_pos := Vector3(try_pos.x, body.position.y, body.position.z)
-	var z_pos := Vector3(body.position.x, body.position.y, try_pos.z)
-	if _can_walk_pos(x_pos, kind):
-		body.position.x = x_pos.x
-	if _can_walk_pos(z_pos, kind):
-		body.position.z = z_pos.z
+	var prev_pos := body.position
+	if _player_vel.length_squared() > 0.0001:
+		body.position = _resolve_player_move(body.position, _player_vel * delta, kind)
 	body.velocity = Vector3.ZERO
-	if Input.is_physical_key_pressed(KEY_SPACE) or _touch_attack_held:
+
+	## Compute actual horizontal motion for grounded view-bob (no bobbing when blocked by a wall).
+	var moved_xz := Vector2(body.position.x - prev_pos.x, body.position.z - prev_pos.z).length()
+	var actual_spd := moved_xz / maxf(delta, 0.001)
+	var spd_ratio := clampf(actual_spd / Cfg.MOVE_SPEED, 0.0, 1.3)
+	if spd_ratio > 0.08:
+		_bob_phase += delta * Cfg.BOB_FREQ * (0.85 + 0.35 * spd_ratio)
+		_bob_amount = lerpf(_bob_amount, minf(1.0, spd_ratio), minf(1.0, delta * 10.0))
+	else:
+		_bob_amount = lerpf(_bob_amount, 0.0, minf(1.0, delta * 10.0))
+	var target_roll := -strafe_input * deg_to_rad(Cfg.STRAFE_ROLL_DEG) * minf(1.0, spd_ratio + 0.25)
+	_cam_roll = lerpf(_cam_roll, target_roll, minf(1.0, delta * 10.0))
+
+	_sync_camera()
+
+	var fire_mouse := _mouse_fire_held and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	if Input.is_physical_key_pressed(KEY_SPACE) or _touch_attack_held or fire_mouse:
 		_try_shoot()
 
 
@@ -1908,6 +2102,8 @@ func _try_shoot() -> void:
 	var is_melee_view := (kind == "hero")
 	if is_melee_view:
 		_sword_swing_t = SWORD_SWING_DUR
+	_cam_recoil_pitch = minf(deg_to_rad(6.0), _cam_recoil_pitch + deg_to_rad(1.5 if kind == "dragon" else 0.9))
+	_add_cam_shake(0.18 if kind == "dragon" else 0.10)
 	if muzzle_flash:
 		if kind == "dragon":
 			muzzle_flash.color = Color(1, 0.55, 0.15, 0.45)
@@ -3017,12 +3213,15 @@ func _end_match(text: String, reason: String) -> void:
 	if _match_over:
 		return
 	_match_over = true
+	_clear_held_inputs()
 	_show_result(text, reason)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	print("DOOM_RESULT %s reason=%s" % [text, reason])
 
 
 func _show_result(text: String, reason: String) -> void:
+	_clear_held_inputs()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	result_label.text = text
 	result_panel.visible = true
 	var pm: Node = get_pause_menu()
@@ -3041,9 +3240,10 @@ func _on_return_menu() -> void:
 func _setup_pause() -> void:
 	var PauseScr: GDScript = preload("res://scripts/pause_menu.gd")
 	var pm: CanvasLayer = PauseScr.new()
-	pm.help_text = "WASD / drag: move\nArrows / mouse / drag: look\nSpace / Attack: shoot\nEsc: pause (releases mouse)\nReach castle or wipe enemies"
+	pm.help_text = "WASD / Up-Down / touch drag: move\nShift: sprint\nClick playfield: mouse look (or Right-Click drag / Left-Right / Q E)\nLeft-Click / Space / ATK: attack\nEsc: pause (releases mouse)\nReach castle or wipe enemies"
 	pm.capture_mouse_on_resume = true
 	pm.block_open = func() -> bool: return _match_over
+	pm.resumed.connect(_clear_held_inputs)
 	pm.restart_requested.connect(_on_pause_restart)
 	pm.main_menu_requested.connect(_on_return_menu)
 	add_child(pm)
