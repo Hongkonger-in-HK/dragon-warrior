@@ -1,0 +1,95 @@
+name: Deploy Dragon Warrior Web Preview
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  GODOT_VERSION: 4.3-stable
+  GODOT_TEMPLATE_DIR: 4.3.stable
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Godot 4.3 and Web export templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/godot
+            ~/.local/share/godot/export_templates/4.3.stable
+          key: godot-4.3-stable-web-templates-v1
+
+      - name: Install Godot 4.3 and Web export templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/godot ~/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}
+
+          echo "Downloading Godot ${GODOT_VERSION} Linux binary..."
+          curl -fSL -o /tmp/godot.zip \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -o /tmp/godot.zip -d ~/.local/godot
+          chmod +x ~/.local/godot/Godot_v${GODOT_VERSION}_linux.x86_64
+          rm -f /tmp/godot.zip
+
+          echo "Downloading Godot ${GODOT_VERSION} export templates..."
+          curl -fSL -o /tmp/templates.tpz \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -j -o /tmp/templates.tpz \
+            "templates/web_*.zip" \
+            "templates/version.txt" \
+            -d ~/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}
+          rm -f /tmp/templates.tpz
+
+          ls -lh ~/.local/godot ~/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}
+
+      - name: Import Godot project assets
+        run: |
+          GODOT_BIN=~/.local/godot/Godot_v${GODOT_VERSION}_linux.x86_64
+          "$GODOT_BIN" --version
+          "$GODOT_BIN" --headless --path . --import
+
+      - name: Export Web build
+        run: |
+          GODOT_BIN=~/.local/godot/Godot_v${GODOT_VERSION}_linux.x86_64
+          mkdir -p build/web
+          "$GODOT_BIN" --headless --path . --export-release "Web" build/web/index.html
+          touch build/web/.nojekyll
+          ls -lh build/web
+          test -s build/web/index.html
+          test -s build/web/index.wasm
+          test -s build/web/index.pck
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
