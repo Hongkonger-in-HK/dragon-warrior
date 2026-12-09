@@ -479,7 +479,7 @@ func _show_dm_select() -> void:
 
 
 func _apply_select_panel_mode() -> void:
-	## Reuse DeathmatchSelectPanel for Doom: same 20 maps; hide difficulty for Doom.
+	## Reuse DeathmatchSelectPanel for Doom: same 20 maps + Easy/Normal/Hard difficulty.
 	if dm_panel == null:
 		return
 	var title: Label = dm_panel.get_node_or_null("TitleLabel") as Label
@@ -488,17 +488,13 @@ func _apply_select_panel_mode() -> void:
 	if title:
 		title.text = "Doom — Select Level" if doom_mode else "Deathmatch — Select Level"
 	if hint:
-		hint.text = (
-			"Pick a level (20 maps)" if doom_mode
-			else "Pick difficulty, then a level (20 maps)"
-		)
+		hint.text = "Pick difficulty, then a level (20 maps)"
 	for b in [dm_easy_button, dm_normal_button, dm_hard_button]:
 		if b:
-			b.visible = not doom_mode
-	## Doom: pull scroll up into the space freed by hidden difficulty row.
+			b.visible = true
 	var scroll := _dm_level_scroll()
 	if scroll:
-		scroll.offset_top = 148.0 if doom_mode else 210.0
+		scroll.offset_top = 210.0
 	print("MAIN_MENU_SELECT_MODE %s" % _select_mode)
 
 
@@ -661,9 +657,10 @@ func _refresh_dm_diff_buttons() -> void:
 
 func _on_dm_level_pressed(level_id: int) -> void:
 	if _select_mode == "doom":
+		DoomCfg.set_difficulty(_dm_diff_selected)
 		DoomCfg.set_selected_level(level_id)
-		print("MAIN_MENU_DOOM_LOAD level=%d display=%s %s" % [
-			level_id, Maze2DData.display_level_label(level_id), DOOM_SCENE
+		print("MAIN_MENU_DOOM_LOAD difficulty=%s level=%d display=%s %s" % [
+			_dm_diff_selected, level_id, Maze2DData.display_level_label(level_id), DOOM_SCENE
 		])
 		get_tree().change_scene_to_file(DOOM_SCENE)
 		return

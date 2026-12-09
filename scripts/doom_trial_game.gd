@@ -158,6 +158,40 @@ var _is_sprinting: bool = false
 var _transition_banner: Label = null
 var _transition_timer: float = 0.0
 const SWORD_BASE_POS := Vector3(0.42, -0.48, -0.82)
+const SfxScr = preload("res://scripts/doom_sfx.gd")
+
+## Steps 2-6: audio, projectiles, pickups, particles, fortress beacon, HUD/compass/vignette, touch visuals.
+var sfx: Node = null
+var _proj_root: Node3D = null
+var _projectiles: Array = []
+var _pickup_root: Node3D = null
+var _pickups: Array = []
+var _particles: Array = []
+var _fortress_beacon: Node3D = null
+var _fortress_world_center: Vector3 = Vector3.ZERO
+var _kills_count: int = 0
+var _footstep_cd: float = 0.0
+var _hitmarker_t: float = 0.0
+var _crosshair_spread: float = 0.0
+var _crosshair_root: Control = null
+var _ch_ticks: Array = []
+var _hitmarker_lines: Array = []
+var _dmg_vignettes: Dictionary = {}
+var _dmg_vig_alpha: Dictionary = {"top": 0.0, "bottom": 0.0, "left": 0.0, "right": 0.0}
+var _compass_panel: PanelContainer = null
+var _compass_label: Label = null
+var _compass_goal_label: Label = null
+var _hud_panel: PanelContainer = null
+var _hud_sub_label: Label = null
+var _kill_feed_box: VBoxContainer = null
+var _kill_feed_items: Array = []
+var _dragon_aura: Control = null
+var _touch_joy_ring: Control = null
+var _touch_joy_knob: Control = null
+var _next_level_button: Button = null
+var _retry_button: Button = null
+var _result_stats_label: Label = null
+var _result_sub_label: Label = null
 
 
 func _ready() -> void:
@@ -170,10 +204,13 @@ func _ready() -> void:
 	if matrix.is_empty():
 		push_error("DOOM: failed to load matrix id=%d" % lid)
 		return
+	sfx = SfxScr.new()
+	add_child(sfx)
 	_widen_roads()
 	RenderingServer.set_default_clear_color(Color(0.02, 0.02, 0.04, 1))
 	_build_world()
 	_spawn_all()
+	_spawn_maze_pickups()
 	_setup_ui()
 	_setup_touch_controls()
 	## Spec (Jacky 2026-11-04): boot ALWAYS control hero; dragon only after hero death.
@@ -190,8 +227,8 @@ func _ready() -> void:
 	if cam != null and is_instance_valid(cam):
 		cam.call_deferred("make_current")
 	call_deferred("_ensure_boot_hero_control")
-	print("DOOM_READY level=%d display=%d fortress=rows%d-%d cols%d-%d dilate=%d" % [
-		Data.level_id, Data.display_level_number(),
+	print("DOOM_READY level=%d display=%d diff=%s fortress=rows%d-%d cols%d-%d dilate=%d" % [
+		Data.level_id, Data.display_level_number(), Cfg.difficulty,
 		Data.FORTRESS_ROW0, Data.FORTRESS_ROW1, Data.FORTRESS_COL0, Data.FORTRESS_COL1,
 		Cfg.ROAD_DILATE
 	])
@@ -509,7 +546,13 @@ func _build_world() -> void:
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 		env.ambient_light_color = Color(0.55, 0.58, 0.65)
 		env.ambient_light_energy = 0.85
-	print("DOOM_SKY path=%s ok=%s" % [sky_path if not sky_path.is_empty() else "(missing)", _sky_ok])
+	## Step 3 atmosphere: subtle exponential depth fog gives corridors clear 3D depth on WebGL.
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	env.fog_light_color = Color(0.52, 0.70, 0.78)
+	env.fog_density = 0.016
+	env.fog_sky_affect = 0.18
+	print("DOOM_SKY path=%s ok=%s fog=1" % [sky_path if not sky_path.is_empty() else "(missing)", _sky_ok])
 	amb.environment = env
 	add_child(amb)
 
@@ -519,26 +562,29 @@ func _build_world() -> void:
 	plane.size = Vector2(grid_n * Cfg.CELL_M, grid_n * Cfg.CELL_M)
 	floor_mesh.mesh = plane
 	floor_mesh.position = Vector3(grid_n * Cfg.CELL_M * 0.5, 0.0, grid_n * Cfg.CELL_M * 0.5)
-	## Mud road texture kept; slight green lean toward tree-maze ground (Jacky 2026-11-06).
-	var floor_mat := _tex_mat(Cfg.TEX_MUD_FLOOR, Color(0.62, 0.58, 0.36), Vector3(grid_n * 0.55, grid_n * 0.55, 1))
-	## Smoke: mud texture present OR warm/green-leaning tint; keep Compatibility unshaded.
+	## Mud road texture kept; balanced earthy warmth so green walls and units pop clearly.
+	var floor_mat := _tex_mat(Cfg.TEX_MUD_FLOOR, Color(0.66, 0.60, 0.42), Vector3(grid_n * 0.55, grid_n * 0.55, 1))
 	if floor_mat.albedo_texture == null:
 		floor_mat.albedo_color = Color(0.48, 0.40, 0.24)
 	plane.material = floor_mat
 	floor_mesh.material_override = floor_mat
 	world_root.add_child(floor_mesh)
 
-	## Tree maze walls (painter tex_tree_wall / _b; fallback sprite_tree). Fortress stays stone.
+	## Tree maze walls (painter tex_tree_wall + variant _b for organic variety). Fortress stays stone.
 	var tree_path := Cfg.tree_wall_tex_path()
-	var wall_mat := _tex_mat(tree_path, Color(0.75, 0.88, 0.55), Vector3(1.0, Cfg.WALL_H / Cfg.CELL_M, 1.0))
+	var wall_mat := _tex_mat(tree_path, Color(0.78, 0.90, 0.58), Vector3(1.0, Cfg.WALL_H / Cfg.CELL_M, 1.0))
 	if wall_mat.albedo_texture == null:
 		wall_mat.albedo_color = Cfg.COLOR_TREE_GROUND
+	var tree_path_b := Cfg.TEX_TREE_WALL_B if (ResourceLoader.exists(Cfg.TEX_TREE_WALL_B) or FileAccess.file_exists(Cfg.TEX_TREE_WALL_B)) else tree_path
+	var wall_mat_b := _tex_mat(tree_path_b, Color(0.68, 0.84, 0.52), Vector3(1.0, (Cfg.WALL_H * 1.08) / Cfg.CELL_M, 1.0))
+	if wall_mat_b.albedo_texture == null:
+		wall_mat_b.albedo_color = Color(0.36, 0.55, 0.28)
 	_wall_tex_path = tree_path
-	print("DOOM_TREE_WALL path=%s tex=%s" % [tree_path, wall_mat.albedo_texture != null])
+	print("DOOM_TREE_WALL path=%s tex=%s var_b=%s" % [tree_path, wall_mat.albedo_texture != null, tree_path_b != tree_path])
 
-	## Surface walls as ONE MultiMesh (Web dies on 1000+ MeshInstance3D draw objects).
-	## Fortress cells skipped here — built as a proper keep via _build_fortress_3d.
+	## Surface walls as two MultiMeshes (WebGL-fast, subtle canopy height & tint variety).
 	var wall_xf: Array = []
+	var wall_xf_b: Array = []
 	for r in range(grid_n):
 		for c in range(grid_n):
 			if _is_fortress_scaled(r, c):
@@ -547,10 +593,14 @@ func _build_world() -> void:
 				continue
 			if not _is_surface_wall(r, c):
 				continue
-			wall_xf.append(Transform3D(Basis.IDENTITY, _cell_to_world(r, c) + Vector3(0, Cfg.WALL_H * 0.5, 0)))
-	## Wall-seam seal: XY > CELL_M so adjacent boxes overlap (Jacky 牆縫加強 overlap=WALL_OVERLAP).
+			if ((r * 7 + c * 13) % 3) == 0:
+				wall_xf_b.append(Transform3D(Basis.IDENTITY, _cell_to_world(r, c) + Vector3(0, Cfg.WALL_H * 0.54, 0)))
+			else:
+				wall_xf.append(Transform3D(Basis.IDENTITY, _cell_to_world(r, c) + Vector3(0, Cfg.WALL_H * 0.5, 0)))
+	## Wall-seam seal: XY > CELL_M so adjacent boxes overlap.
 	_add_multimesh(world_root, "WallsMM", wall_xf, Vector3(Cfg.CELL_M * Cfg.WALL_OVERLAP, Cfg.WALL_H, Cfg.CELL_M * Cfg.WALL_OVERLAP), wall_mat)
-	wall_count = wall_xf.size()
+	_add_multimesh(world_root, "WallsMM_B", wall_xf_b, Vector3(Cfg.CELL_M * Cfg.WALL_OVERLAP, Cfg.WALL_H * 1.08, Cfg.CELL_M * Cfg.WALL_OVERLAP), wall_mat_b)
+	wall_count = wall_xf.size() + wall_xf_b.size()
 	## Corner posts / 轉角封邊 — seal right-angle light leaks (outer + inner corners).
 	var corner_xf: Array = []
 	var corner_seen := {}
@@ -608,8 +658,7 @@ func _build_world() -> void:
 
 
 func _build_fortress_3d() -> void:
-	## Doom fortress: procedural keep + painter facades (S gate / N E W / wall) + topdown deck.
-	## Maze/DM fortress PNGs NOT used here.
+	## Step 3 Doom fortress: entrance-oriented keep + stone-textured towers + battlements + golden beacon.
 	if fortress_root != null and is_instance_valid(fortress_root):
 		fortress_root.queue_free()
 	fortress_root = Node3D.new()
@@ -620,69 +669,112 @@ func _build_fortress_3d() -> void:
 	var c0: float = float(Data.FORTRESS_COL0 * SCALE)
 	var c1: float = float(Data.FORTRESS_COL1 * SCALE + SCALE - 1)
 	var center := _cell_to_world((r0 + r1) * 0.5, (c0 + c1) * 0.5)
+	_fortress_world_center = center
+	fortress_root.position = center
+	var gate_dir := str(Data.FORTRESS_ENTRANCE).strip_edges().to_upper()
+	var fort_yaw := 0.0
+	match gate_dir:
+		"N":
+			fort_yaw = PI
+		"E":
+			fort_yaw = PI * 0.5
+		"W":
+			fort_yaw = -PI * 0.5
+		_:
+			fort_yaw = 0.0
+	fortress_root.rotation.y = fort_yaw
 	var sx: float = (c1 - c0 + 1.0) * Cfg.CELL_M
 	var sz: float = (r1 - r0 + 1.0) * Cfg.CELL_M
-	var stone := _tex_mat(FORTRESS_SPRITE_WALL, Color(0.7, 0.65, 0.58), Vector3(2.0, 2.0, 1.0))
+	var stone := _tex_mat(FORTRESS_SPRITE_WALL, Color(0.78, 0.73, 0.66), Vector3(2.0, 2.0, 1.0))
 	if stone.albedo_texture == null:
 		stone = _compat_mat(Color(0.55, 0.5, 0.45))
-	var tower_mat := _compat_mat(Color(0.38, 0.42, 0.55))
-	var roof_mat := _compat_mat(Color(0.45, 0.22, 0.18))
-	var accent := _compat_mat(Color(0.72, 0.55, 0.28), Color(0.25, 0.15, 0.05))
-	## Outer keep walls (hollow via 4 slabs; south has gate gap).
+	var tower_mat := _tex_mat(FORTRESS_SPRITE_WALL, Color(0.62, 0.64, 0.72), Vector3(1.6, 2.6, 1.0))
+	if tower_mat.albedo_texture == null:
+		tower_mat = _compat_mat(Color(0.42, 0.45, 0.56))
+	var roof_mat := _compat_mat(Color(0.52, 0.20, 0.16))
+	var accent := _compat_mat(Color(0.85, 0.68, 0.30), Color(0.35, 0.22, 0.06))
+	## Outer keep walls (local +Z = gate side; rotated by fort_yaw to match Data.FORTRESS_ENTRANCE).
 	var wall_h := Cfg.WALL_H * 1.15
-	var thick := Cfg.CELL_M * 0.60  ## Jacky wall-seal: slight thicken vs 0.58 to reduce facade seam peek
-	## N wall
+	var thick := Cfg.CELL_M * 0.60
 	_fort_box(fortress_root, "WallN", Vector3(sx, wall_h, thick),
-		center + Vector3(0, wall_h * 0.5, -sz * 0.5 + thick * 0.5), stone)
-	## E wall
+		Vector3(0, wall_h * 0.5, -sz * 0.5 + thick * 0.5), stone)
 	_fort_box(fortress_root, "WallE", Vector3(thick, wall_h, sz),
-		center + Vector3(sx * 0.5 - thick * 0.5, wall_h * 0.5, 0), stone)
-	## W wall
+		Vector3(sx * 0.5 - thick * 0.5, wall_h * 0.5, 0), stone)
 	_fort_box(fortress_root, "WallW", Vector3(thick, wall_h, sz),
-		center + Vector3(-sx * 0.5 + thick * 0.5, wall_h * 0.5, 0), stone)
-	## S wall split around gate
-	var gate_w := Cfg.CELL_M * 2.2
+		Vector3(-sx * 0.5 + thick * 0.5, wall_h * 0.5, 0), stone)
+	var gate_w := Cfg.CELL_M * 2.4
 	var side_w := (sx - gate_w) * 0.5
 	if side_w > 0.2:
 		_fort_box(fortress_root, "WallS_L", Vector3(side_w, wall_h, thick),
-			center + Vector3(-sx * 0.5 + side_w * 0.5, wall_h * 0.5, sz * 0.5 - thick * 0.5), stone)
+			Vector3(-sx * 0.5 + side_w * 0.5, wall_h * 0.5, sz * 0.5 - thick * 0.5), stone)
 		_fort_box(fortress_root, "WallS_R", Vector3(side_w, wall_h, thick),
-			center + Vector3(sx * 0.5 - side_w * 0.5, wall_h * 0.5, sz * 0.5 - thick * 0.5), stone)
-	## Gate arch lintel
-	_fort_box(fortress_root, "GateLintel", Vector3(gate_w + 0.2, Cfg.CELL_M * 0.55, thick * 1.1),
-		center + Vector3(0, wall_h - Cfg.CELL_M * 0.35, sz * 0.5 - thick * 0.5), accent)
-	## Inner courtyard floor tint
+			Vector3(sx * 0.5 - side_w * 0.5, wall_h * 0.5, sz * 0.5 - thick * 0.5), stone)
+	## Gate arch lintel + glowing golden portal frame
+	_fort_box(fortress_root, "GateLintel", Vector3(gate_w + 0.3, Cfg.CELL_M * 0.58, thick * 1.15),
+		Vector3(0, wall_h - Cfg.CELL_M * 0.35, sz * 0.5 - thick * 0.5), accent)
+	## Battlement merlons along the upper wall rim
+	var merlon_n := 5
+	for mi in range(merlon_n):
+		var frac := (float(mi) + 0.5) / float(merlon_n) - 0.5
+		_fort_box(fortress_root, "MerlonN_%d" % mi, Vector3(Cfg.CELL_M * 0.55, 0.45, thick * 0.9),
+			Vector3(frac * (sx - 2.0), wall_h + 0.22, -sz * 0.5 + thick * 0.5), stone)
+		_fort_box(fortress_root, "MerlonE_%d" % mi, Vector3(thick * 0.9, 0.45, Cfg.CELL_M * 0.55),
+			Vector3(sx * 0.5 - thick * 0.5, wall_h + 0.22, frac * (sz - 2.0)), stone)
+		_fort_box(fortress_root, "MerlonW_%d" % mi, Vector3(thick * 0.9, 0.45, Cfg.CELL_M * 0.55),
+			Vector3(-sx * 0.5 + thick * 0.5, wall_h + 0.22, frac * (sz - 2.0)), stone)
+	## Inner courtyard floor
 	_fort_box(fortress_root, "Yard", Vector3(sx - thick * 2.0, 0.08, sz - thick * 2.0),
-		center + Vector3(0, 0.04, 0), _compat_mat(Color(0.42, 0.38, 0.32)))
-	## Keep building in NE corner of yard
-	var keep_sz := Vector3(sx * 0.42, wall_h * 1.35, sz * 0.42)
+		Vector3(0, 0.04, 0), _compat_mat(Color(0.46, 0.42, 0.35)))
+	## Central Keep building
+	var keep_sz := Vector3(sx * 0.42, wall_h * 1.42, sz * 0.42)
+	var keep_off := Vector3(sx * 0.14, 0.0, -sz * 0.14)
 	_fort_box(fortress_root, "Keep", keep_sz,
-		center + Vector3(sx * 0.18, keep_sz.y * 0.5, -sz * 0.18), stone)
-	_fort_box(fortress_root, "KeepRoof", Vector3(keep_sz.x * 1.08, 0.35, keep_sz.z * 1.08),
-		center + Vector3(sx * 0.18, keep_sz.y + 0.15, -sz * 0.18), roof_mat)
-	## Four corner towers
+		keep_off + Vector3(0, keep_sz.y * 0.5, 0), stone)
+	_fort_box(fortress_root, "KeepRoof", Vector3(keep_sz.x * 1.08, 0.38, keep_sz.z * 1.08),
+		keep_off + Vector3(0, keep_sz.y + 0.18, 0), roof_mat)
+	## Four corner towers (stone-textured + crenellated caps)
 	var hx := sx * 0.5 - thick * 0.2
 	var hz := sz * 0.5 - thick * 0.2
-	var tow_h := wall_h * 1.55
+	var tow_h := wall_h * 1.58
 	for i in range(4):
 		var ox := -hx if (i % 2 == 0) else hx
 		var oz := -hz if (i < 2) else hz
-		_fort_cyl(fortress_root, "Tower_%d" % i, Cfg.CELL_M * 0.55, tow_h,
-			center + Vector3(ox, tow_h * 0.5, oz), tower_mat)
-		_fort_cyl(fortress_root, "TowerCap_%d" % i, Cfg.CELL_M * 0.62, 0.35,
-			center + Vector3(ox, tow_h + 0.1, oz), roof_mat)
-	## Painter facade billboards (S = gate face; N/E/W sides; wall tex on keep body).
+		_fort_cyl(fortress_root, "Tower_%d" % i, Cfg.CELL_M * 0.58, tow_h,
+			Vector3(ox, tow_h * 0.5, oz), tower_mat)
+		_fort_cyl(fortress_root, "TowerCap_%d" % i, Cfg.CELL_M * 0.68, 0.40,
+			Vector3(ox, tow_h + 0.15, oz), roof_mat)
+	## Golden sky beacon rising above the keep so the Fortress is visible over treetops!
+	_fortress_beacon = Node3D.new()
+	_fortress_beacon.name = "FortressBeacon"
+	_fortress_beacon.position = keep_off + Vector3(0, keep_sz.y + 0.6, 0)
+	fortress_root.add_child(_fortress_beacon)
+	var beam_mat := _compat_mat(Color(1.0, 0.85, 0.28, 0.26), Color(1.0, 0.78, 0.20))
+	beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	beam_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_fort_cyl(_fortress_beacon, "BeaconBeam", 0.38, 14.0, Vector3(0, 7.0, 0), beam_mat)
+	var orb_mat := _compat_mat(Color(1.0, 0.92, 0.45), Color(1.0, 0.82, 0.25))
+	var orb := MeshInstance3D.new()
+	orb.name = "BeaconOrb"
+	var orb_mesh := BoxMesh.new()
+	orb_mesh.size = Vector3(1.15, 1.15, 1.15)
+	orb_mesh.material = orb_mat
+	orb.mesh = orb_mesh
+	orb.material_override = orb_mat
+	orb.position = Vector3(0, 3.2, 0)
+	orb.rotation_degrees = Vector3(45, 0, 45)
+	_fortress_beacon.add_child(orb)
+	## Painter facade billboards (local +Z = gate face; rotated automatically with fortress_root).
 	_fort_facade(fortress_root, "FacadeS", FORTRESS_SPRITE_S,
-		center + Vector3(0, wall_h * 0.55, sz * 0.5 + 0.05), Vector3(sx * 0.92, wall_h * 0.95, 1), 0.0)
+		Vector3(0, wall_h * 0.55, sz * 0.5 + 0.05), Vector3(sx * 0.92, wall_h * 0.95, 1), 0.0)
 	_fort_facade(fortress_root, "FacadeN", FORTRESS_SPRITE_N,
-		center + Vector3(0, wall_h * 0.55, -sz * 0.5 - 0.05), Vector3(sx * 0.92, wall_h * 0.95, 1), PI)
+		Vector3(0, wall_h * 0.55, -sz * 0.5 - 0.05), Vector3(sx * 0.92, wall_h * 0.95, 1), PI)
 	_fort_facade(fortress_root, "FacadeE", FORTRESS_SPRITE_E,
-		center + Vector3(sx * 0.5 + 0.05, wall_h * 0.55, 0), Vector3(sz * 0.92, wall_h * 0.95, 1), -PI * 0.5)
+		Vector3(sx * 0.5 + 0.05, wall_h * 0.55, 0), Vector3(sz * 0.92, wall_h * 0.95, 1), -PI * 0.5)
 	_fort_facade(fortress_root, "FacadeW", FORTRESS_SPRITE_W,
-		center + Vector3(-sx * 0.5 - 0.05, wall_h * 0.55, 0), Vector3(sz * 0.92, wall_h * 0.95, 1), PI * 0.5)
+		Vector3(-sx * 0.5 - 0.05, wall_h * 0.55, 0), Vector3(sz * 0.92, wall_h * 0.95, 1), PI * 0.5)
 	## Top-down deck (horizontal quad) — painter fortress_topdown.
-	_fort_topdown_deck(fortress_root, center, sx, sz, wall_h)
-	print("DOOM_FORTRESS_3D keep=1 towers=4 facades=4 topdown=1 painter=1 size=%.1fx%.1f" % [sx, sz])
+	_fort_topdown_deck(fortress_root, Vector3.ZERO, sx, sz, wall_h)
+	print("DOOM_FORTRESS_3D keep=1 towers=4 facades=4 beacon=1 dir=%s size=%.1fx%.1f" % [gate_dir, sx, sz])
 
 
 func _fort_box(parent: Node3D, name_s: String, size: Vector3, pos: Vector3, mat: Material) -> void:
@@ -1117,13 +1209,29 @@ func _spawn_unit(kind: String, row: int, col: int) -> int:
 	mesh.material_override = mat
 	mesh.visible = false
 	body.add_child(mesh)
+	## Grounded shadow disc under unit so billboards feel planted on the road.
+	var shadow := MeshInstance3D.new()
+	shadow.name = "ShadowDisc"
+	var sh_cyl := CylinderMesh.new()
+	sh_cyl.top_radius = 0.52 if kind == "dragon" else 0.40
+	sh_cyl.bottom_radius = sh_cyl.top_radius
+	sh_cyl.height = 0.02
+	sh_cyl.radial_segments = 12
+	var sh_mat := _compat_mat(Color(0.0, 0.0, 0.0, 0.42))
+	sh_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sh_cyl.material = sh_mat
+	shadow.mesh = sh_cyl
+	shadow.material_override = sh_mat
+	shadow.position = Vector3(0, -0.09, 0)
+	body.add_child(shadow)
 	## 4-dir stand billboard (Y-axis billboard; texture swaps by unit facing).
 	var spr := Sprite3D.new()
 	spr.name = "Billboard"
 	spr.centered = true
 	spr.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
 	spr.pixel_size = 0.0075 if kind == "dragon" else 0.0062
-	spr.position = Vector3(0, 1.05 if kind != "dragon" else 1.15, 0)
+	var base_spr_y := 1.15 if kind == "dragon" else 1.05
+	spr.position = Vector3(0, base_spr_y, 0)
 	spr.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	spr.alpha_cut = SpriteBase3D.ALPHA_CUT_OPAQUE_PREPASS
 	var tex0 := _stand_tex(kind, "down")
@@ -1134,11 +1242,38 @@ func _spawn_unit(kind: String, row: int, col: int) -> int:
 		mesh.visible = true
 		spr.visible = false
 	body.add_child(spr)
+	## Floating 3D HP bar above unit (visible in combat / nearby; hidden on controlled unit).
+	var hp_bar := Node3D.new()
+	hp_bar.name = "HpBar"
+	hp_bar.position = Vector3(0, 2.28 if kind == "dragon" else 2.02, 0)
+	var hp_bg := MeshInstance3D.new()
+	hp_bg.name = "Bg"
+	var bg_q := QuadMesh.new()
+	bg_q.size = Vector2(0.96, 0.14)
+	var bg_m := _compat_mat(Color(0.05, 0.05, 0.08, 0.82))
+	bg_m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bg_m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	bg_q.material = bg_m
+	hp_bg.mesh = bg_q
+	hp_bg.material_override = bg_m
+	hp_bar.add_child(hp_bg)
+	var hp_fill := MeshInstance3D.new()
+	hp_fill.name = "Fill"
+	var fill_q := QuadMesh.new()
+	fill_q.size = Vector2(0.88, 0.085)
+	var fill_col := Color(0.25, 0.85, 0.35) if int(Cfg.team_for(kind)) != Cfg.TEAM_ENEMY else Color(0.95, 0.28, 0.22)
+	var fill_m := _compat_mat(fill_col)
+	fill_m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	fill_m.render_priority = 2
+	fill_q.material = fill_m
+	hp_fill.mesh = fill_q
+	hp_fill.material_override = fill_m
+	hp_bar.add_child(hp_fill)
+	hp_bar.visible = false
+	body.add_child(hp_bar)
 	units_root.add_child(body)
 	var mx_hp: int = int(Cfg.max_hp_for(kind))
 	if mx_hp <= 0:
-		## Defensive: broken Cfg / class_name clash previously produced HP 0/0.
-		## All kinds share ENERGY_PIPS (unified 能源格).
 		mx_hp = int(Cfg.ENERGY_PIPS) if int(Cfg.ENERGY_PIPS) > 0 else 10
 	var u := {
 		"uid": uid,
@@ -1156,10 +1291,148 @@ func _spawn_unit(kind: String, row: int, col: int) -> int:
 		"atk_cd": 0.0,
 		"facing_yaw": 0.0,
 		"face_dir": "down",
+		"target_pos": body.position,
+		"hit_flash_t": 0.0,
+		"knockback": Vector3.ZERO,
+		"walk_bob": randf() * TAU,
+		"base_spr_y": base_spr_y,
+		"hp_bar": hp_bar,
+		"hp_fill": hp_fill,
+		"hp_fill_mat": fill_m,
 	}
 	units.append(u)
 	_apply_unit_billboard(u)
 	return uid
+
+
+func _ensure_pickup_root() -> void:
+	if _pickup_root != null and is_instance_valid(_pickup_root):
+		return
+	_pickup_root = Node3D.new()
+	_pickup_root.name = "Pickups"
+	add_child(_pickup_root)
+
+
+func _spawn_pickup(world_pos: Vector3, heal_amount: int, is_drop: bool = false) -> void:
+	_ensure_pickup_root()
+	var root := Node3D.new()
+	root.name = "EnergyOrb_%d" % (_pickups.size() + 1)
+	root.position = Vector3(world_pos.x, 0.72, world_pos.z)
+	var orb := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	var sz := 0.36 if is_drop else 0.44
+	bm.size = Vector3(sz, sz, sz)
+	var col := Color(0.28, 0.98, 0.58) if not is_drop else Color(0.45, 0.95, 1.0)
+	var mat := _compat_mat(col, col * 0.65)
+	bm.material = mat
+	orb.mesh = bm
+	orb.material_override = mat
+	orb.rotation_degrees = Vector3(45, 0, 45)
+	root.add_child(orb)
+	var halo := MeshInstance3D.new()
+	var hm := CylinderMesh.new()
+	hm.top_radius = 0.42
+	hm.bottom_radius = 0.42
+	hm.height = 0.03
+	hm.radial_segments = 12
+	var hmat := _compat_mat(Color(col.r, col.g, col.b, 0.35), col * 0.4)
+	hmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	hm.material = hmat
+	halo.mesh = hm
+	halo.material_override = hmat
+	halo.position = Vector3(0, -0.66, 0)
+	root.add_child(halo)
+	_pickup_root.add_child(root)
+	_pickups.append({
+		"node": root,
+		"orb": orb,
+		"base_y": 0.72,
+		"phase": randf() * TAU,
+		"heal": heal_amount,
+		"pos": Vector3(world_pos.x, 0.0, world_pos.z),
+	})
+
+
+func _spawn_maze_pickups() -> void:
+	## Place glowing Energy Orbs spaced cleanly across reachable maze corridors.
+	var want: int = Cfg.pickup_count_for_diff()
+	if want <= 0:
+		return
+	var hero := _get_unit(hero_uid)
+	if hero.is_empty():
+		return
+	var comp := _bfs_reachable_set(int(hero["row"]), int(hero["col"]), "hero")
+	var candidates: Array = []
+	for key in comp.keys():
+		var c: Vector2i = key
+		if _is_fortress_scaled(c.x, c.y):
+			continue
+		if _chebyshev_cells(c.x, c.y, int(hero["row"]), int(hero["col"])) < 9:
+			continue
+		if (c.x % 3 == 1) and (c.y % 3 == 1):
+			candidates.append(c)
+	if candidates.is_empty():
+		return
+	## Deterministic spread so orbs sit across different regions of the maze.
+	var picked: Array = []
+	var step := maxi(1, int(candidates.size() / maxi(1, want * 3)))
+	for i in range(0, candidates.size(), step):
+		var cand: Vector2i = candidates[i]
+		var too_close := false
+		for p in picked:
+			if _chebyshev_cells(cand.x, cand.y, p.x, p.y) < 12:
+				too_close = true
+				break
+		if too_close:
+			continue
+		picked.append(cand)
+		_spawn_pickup(_cell_to_world(cand.x, cand.y), Cfg.PICKUP_HEAL_AMOUNT, false)
+		if picked.size() >= want:
+			break
+
+
+func _tick_pickups(delta: float) -> void:
+	var ctrl := _get_unit(control_uid)
+	var ctrl_pos := Vector3.ZERO
+	var can_collect := false
+	if not ctrl.is_empty() and ctrl.get("alive", false):
+		var cb: CharacterBody3D = ctrl["body"]
+		if cb and is_instance_valid(cb):
+			ctrl_pos = cb.global_position
+			can_collect = true
+	var i := 0
+	while i < _pickups.size():
+		var pk: Dictionary = _pickups[i]
+		var node: Node3D = pk.get("node")
+		if node == null or not is_instance_valid(node):
+			_pickups.remove_at(i)
+			continue
+		pk["phase"] = float(pk["phase"]) + delta * 3.0
+		node.position.y = float(pk["base_y"]) + sin(float(pk["phase"])) * 0.14
+		var orb: Node3D = pk.get("orb")
+		if orb and is_instance_valid(orb):
+			orb.rotation.y += delta * 2.4
+		if can_collect:
+			var ppos: Vector3 = pk["pos"]
+			var d := Vector2(ctrl_pos.x - ppos.x, ctrl_pos.z - ppos.z).length()
+			if d <= 1.25:
+				var cur_hp: int = int(ctrl.get("hp", 0))
+				var mx_hp: int = int(ctrl.get("max_hp", Cfg.ENERGY_PIPS))
+				var heal: int = int(pk["heal"])
+				if cur_hp < mx_hp:
+					ctrl["hp"] = mini(mx_hp, cur_hp + heal)
+					_push_kill_feed("+%d HP Energy Orb!" % (int(ctrl["hp"]) - cur_hp), Color(0.4, 1.0, 0.65))
+				else:
+					_push_kill_feed("Energy Full (Orb collected)", Color(0.65, 0.95, 1.0))
+				if muzzle_flash:
+					muzzle_flash.color = Color(0.25, 0.95, 0.55, 0.25)
+				if sfx:
+					sfx.play("pickup", -4.0, 0.04)
+				_spawn_burst_particles(node.global_position, Color(0.35, 1.0, 0.65), 6)
+				node.queue_free()
+				_pickups.remove_at(i)
+				continue
+		i += 1
 
 
 func _setup_tree_wall_near_overlay() -> void:
@@ -1232,49 +1505,266 @@ func _show_transition_banner(msg: String, dur: float = 2.4, color: Color = Color
 	_transition_timer = dur
 
 
+func _push_kill_feed(msg: String, color: Color = Color(1.0, 0.92, 0.65)) -> void:
+	if _kill_feed_box == null or not is_instance_valid(_kill_feed_box):
+		return
+	var lbl := Label.new()
+	lbl.text = msg
+	lbl.add_theme_font_size_override("font_size", 15)
+	lbl.add_theme_color_override("font_color", color)
+	lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0))
+	lbl.add_theme_constant_override("outline_size", 3)
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_kill_feed_box.add_child(lbl)
+	_kill_feed_items.append({"node": lbl, "ttl": 3.2})
+	while _kill_feed_items.size() > 4:
+		var old: Dictionary = _kill_feed_items.pop_front()
+		var n: Node = old.get("node")
+		if n and is_instance_valid(n):
+			n.queue_free()
+
+
+func _make_hud_box_style(bg: Color = Color(0.06, 0.07, 0.11, 0.78), border: Color = Color(0.85, 0.74, 0.34, 0.75)) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(8)
+	sb.set_content_margin_all(8)
+	return sb
+
+
+func _trigger_dmg_direction(from_pos: Vector3) -> void:
+	var ctrl := _get_unit(control_uid)
+	if ctrl.is_empty():
+		return
+	var cb: CharacterBody3D = ctrl.get("body")
+	if cb == null or not is_instance_valid(cb):
+		return
+	var to_atk := from_pos - cb.global_position
+	to_atk.y = 0.0
+	if to_atk.length() < 0.05:
+		for k in _dmg_vig_alpha.keys():
+			_dmg_vig_alpha[k] = 0.55
+		return
+	var fwd := Vector3(-sin(_yaw), 0.0, -cos(_yaw))
+	var right := Vector3(cos(_yaw), 0.0, -sin(_yaw))
+	var nd := to_atk.normalized()
+	var df := nd.dot(fwd)
+	var dr := nd.dot(right)
+	if df > 0.35:
+		_dmg_vig_alpha["top"] = maxf(float(_dmg_vig_alpha["top"]), 0.65)
+	if df < -0.35:
+		_dmg_vig_alpha["bottom"] = maxf(float(_dmg_vig_alpha["bottom"]), 0.72)
+	if dr > 0.30:
+		_dmg_vig_alpha["right"] = maxf(float(_dmg_vig_alpha["right"]), 0.70)
+	if dr < -0.30:
+		_dmg_vig_alpha["left"] = maxf(float(_dmg_vig_alpha["left"]), 0.70)
+
+
 func _setup_ui() -> void:
 	_setup_tree_wall_near_overlay()
 	var layer := CanvasLayer.new()
 	layer.name = "UI"
 	layer.layer = 1
 	add_child(layer)
+
+	## Subtle warm flame border glow when controlling the Dragon.
+	_dragon_aura = Control.new()
+	_dragon_aura.name = "DragonAura"
+	_dragon_aura.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_dragon_aura.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_dragon_aura.visible = false
+	for side in ["top", "bottom", "left", "right"]:
+		var bar := ColorRect.new()
+		bar.color = Color(1.0, 0.45, 0.08, 0.22)
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		match side:
+			"top":
+				bar.anchor_right = 1.0
+				bar.offset_bottom = 14.0
+			"bottom":
+				bar.anchor_top = 1.0
+				bar.anchor_bottom = 1.0
+				bar.anchor_right = 1.0
+				bar.offset_top = -18.0
+			"left":
+				bar.anchor_bottom = 1.0
+				bar.offset_right = 14.0
+			"right":
+				bar.anchor_left = 1.0
+				bar.anchor_right = 1.0
+				bar.anchor_bottom = 1.0
+				bar.offset_left = -14.0
+		_dragon_aura.add_child(bar)
+	layer.add_child(_dragon_aura)
+
+	## 4-edge directional damage vignette indicators.
+	_dmg_vignettes.clear()
+	for side in ["top", "bottom", "left", "right"]:
+		var v := ColorRect.new()
+		v.name = "DmgVig_%s" % side
+		v.color = Color(0.95, 0.10, 0.08, 0.0)
+		v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		match side:
+			"top":
+				v.anchor_right = 1.0
+				v.offset_bottom = 36.0
+			"bottom":
+				v.anchor_top = 1.0
+				v.anchor_bottom = 1.0
+				v.anchor_right = 1.0
+				v.offset_top = -42.0
+			"left":
+				v.anchor_bottom = 1.0
+				v.offset_right = 38.0
+			"right":
+				v.anchor_left = 1.0
+				v.anchor_right = 1.0
+				v.anchor_bottom = 1.0
+				v.offset_left = -38.0
+		layer.add_child(v)
+		_dmg_vignettes[side] = v
+
+	## Top-left styled Doom Status Panel (positioned right of PauseButton).
+	_hud_panel = PanelContainer.new()
+	_hud_panel.name = "HudPanel"
+	_hud_panel.offset_left = 118.0
+	_hud_panel.offset_top = 10.0
+	_hud_panel.offset_right = 420.0
+	_hud_panel.offset_bottom = 72.0
+	_hud_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_panel.add_theme_stylebox_override("panel", _make_hud_box_style())
+	layer.add_child(_hud_panel)
+	var hud_vb := VBoxContainer.new()
+	hud_vb.add_theme_constant_override("separation", 2)
+	hud_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_panel.add_child(hud_vb)
 	hud_label = Label.new()
 	hud_label.name = "HudLabel"
-	hud_label.offset_left = 16
-	hud_label.offset_top = 12
-	hud_label.offset_right = 700
-	hud_label.offset_bottom = 48
-	hud_label.add_theme_font_size_override("font_size", 22)
-	hud_label.add_theme_color_override("font_color", Color(1, 0.95, 0.7))
+	hud_label.add_theme_font_size_override("font_size", 18)
+	hud_label.add_theme_color_override("font_color", Color(1.0, 0.94, 0.68))
 	hud_label.add_theme_color_override("font_outline_color", Color(0, 0, 0))
-	hud_label.add_theme_constant_override("outline_size", 4)
-	layer.add_child(hud_label)
+	hud_label.add_theme_constant_override("outline_size", 3)
+	hud_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_vb.add_child(hud_label)
+	_hud_sub_label = Label.new()
+	_hud_sub_label.name = "HudSubLabel"
+	_hud_sub_label.add_theme_font_size_override("font_size", 13)
+	_hud_sub_label.add_theme_color_override("font_color", Color(0.84, 0.88, 0.94))
+	_hud_sub_label.add_theme_color_override("font_outline_color", Color(0, 0, 0))
+	_hud_sub_label.add_theme_constant_override("outline_size", 2)
+	_hud_sub_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_vb.add_child(_hud_sub_label)
+
+	## Top-center Objective Compass pointing toward the Fortress.
+	_compass_panel = PanelContainer.new()
+	_compass_panel.name = "CompassPanel"
+	_compass_panel.anchor_left = 0.5
+	_compass_panel.anchor_right = 0.5
+	_compass_panel.offset_left = -135.0
+	_compass_panel.offset_right = 135.0
+	_compass_panel.offset_top = 10.0
+	_compass_panel.offset_bottom = 66.0
+	_compass_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_compass_panel.add_theme_stylebox_override("panel", _make_hud_box_style(Color(0.06, 0.08, 0.12, 0.74), Color(0.95, 0.78, 0.30, 0.78)))
+	layer.add_child(_compass_panel)
+	var comp_vb := VBoxContainer.new()
+	comp_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	comp_vb.add_theme_constant_override("separation", 1)
+	comp_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_compass_panel.add_child(comp_vb)
+	_compass_label = Label.new()
+	_compass_label.name = "CompassHeading"
+	_compass_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_compass_label.add_theme_font_size_override("font_size", 15)
+	_compass_label.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	_compass_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	comp_vb.add_child(_compass_label)
+	_compass_goal_label = Label.new()
+	_compass_goal_label.name = "CompassGoal"
+	_compass_goal_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_compass_goal_label.add_theme_font_size_override("font_size", 13)
+	_compass_goal_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.32))
+	_compass_goal_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	comp_vb.add_child(_compass_goal_label)
+
+	## Kill / pickup feed below top-left status panel.
+	_kill_feed_box = VBoxContainer.new()
+	_kill_feed_box.name = "KillFeed"
+	_kill_feed_box.offset_left = 16.0
+	_kill_feed_box.offset_top = 82.0
+	_kill_feed_box.offset_right = 380.0
+	_kill_feed_box.offset_bottom = 220.0
+	_kill_feed_box.add_theme_constant_override("separation", 3)
+	_kill_feed_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_kill_feed_box)
+
 	hint_label = Label.new()
 	hint_label.name = "HintLabel"
 	hint_label.anchor_top = 1.0
 	hint_label.anchor_bottom = 1.0
 	hint_label.anchor_right = 1.0
 	hint_label.offset_left = 16
-	hint_label.offset_top = -40
+	hint_label.offset_top = -34
 	hint_label.offset_right = -16
-	hint_label.offset_bottom = -8
-	hint_label.add_theme_font_size_override("font_size", 16)
-	hint_label.add_theme_color_override("font_color", Color(0.85, 0.85, 0.75))
-	hint_label.text = "WASD/Arrows move · Shift sprint · Click for mouse look · Left-Click/Space attack · Esc pause"
+	hint_label.offset_bottom = -6
+	hint_label.add_theme_font_size_override("font_size", 14)
+	hint_label.add_theme_color_override("font_color", Color(0.85, 0.85, 0.78, 0.88))
+	hint_label.add_theme_color_override("font_outline_color", Color(0, 0, 0))
+	hint_label.add_theme_constant_override("outline_size", 2)
+	hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hint_label.text = "WASD/Arrows move · Shift sprint · Click mouse-look · Left-Click/Space attack · Esc pause"
 	layer.add_child(hint_label)
+
+	## Dynamic 4-tick FPS crosshair + center dot + hitmarker X.
+	_crosshair_root = Control.new()
+	_crosshair_root.name = "CrosshairRoot"
+	_crosshair_root.anchor_left = 0.5
+	_crosshair_root.anchor_top = 0.5
+	_crosshair_root.anchor_right = 0.5
+	_crosshair_root.anchor_bottom = 0.5
+	_crosshair_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_crosshair_root)
 	crosshair = ColorRect.new()
 	crosshair.name = "Crosshair"
-	crosshair.color = Color(1, 1, 1, 0.85)
-	crosshair.size = Vector2(4, 4)
-	crosshair.anchor_left = 0.5
-	crosshair.anchor_top = 0.5
-	crosshair.anchor_right = 0.5
-	crosshair.anchor_bottom = 0.5
+	crosshair.color = Color(1, 1, 1, 0.9)
 	crosshair.offset_left = -2
 	crosshair.offset_top = -2
 	crosshair.offset_right = 2
 	crosshair.offset_bottom = 2
-	layer.add_child(crosshair)
+	crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_crosshair_root.add_child(crosshair)
+	_ch_ticks.clear()
+	for idx in range(4):
+		var tk := ColorRect.new()
+		tk.color = Color(1, 1, 1, 0.82)
+		tk.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_crosshair_root.add_child(tk)
+		_ch_ticks.append(tk)
+	_hitmarker_lines.clear()
+	for hidx in range(4):
+		var hm := ColorRect.new()
+		hm.color = Color(1.0, 0.85, 0.2, 0.0)
+		hm.size = Vector2(10, 2)
+		hm.pivot_offset = Vector2(0, 1)
+		hm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		match hidx:
+			0:
+				hm.position = Vector2(5, 5)
+				hm.rotation_degrees = 45.0
+			1:
+				hm.position = Vector2(-5, 5)
+				hm.rotation_degrees = 135.0
+			2:
+				hm.position = Vector2(-5, -5)
+				hm.rotation_degrees = -135.0
+			3:
+				hm.position = Vector2(5, -5)
+				hm.rotation_degrees = -45.0
+		_crosshair_root.add_child(hm)
+		_hitmarker_lines.append(hm)
+
 	muzzle_flash = ColorRect.new()
 	muzzle_flash.name = "MuzzleFlash"
 	muzzle_flash.color = Color(1, 0.9, 0.4, 0)
@@ -1300,46 +1790,77 @@ func _setup_ui() -> void:
 	_transition_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_transition_banner.visible = false
 	layer.add_child(_transition_banner)
+
+	## Styled Victory / Defeat overlay with Next Level, Retry, and Main Menu.
 	result_panel = Control.new()
 	result_panel.name = "ResultPanel"
 	result_panel.visible = false
 	result_panel.anchor_right = 1.0
 	result_panel.anchor_bottom = 1.0
+	result_panel.z_index = 40
 	layer.add_child(result_panel)
 	var dim := ColorRect.new()
-	dim.color = Color(0, 0, 0, 0.55)
+	dim.color = Color(0, 0, 0, 0.64)
 	dim.anchor_right = 1.0
 	dim.anchor_bottom = 1.0
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	result_panel.add_child(dim)
+	var card := PanelContainer.new()
+	card.name = "ResultCard"
+	card.anchor_left = 0.5
+	card.anchor_top = 0.5
+	card.anchor_right = 0.5
+	card.anchor_bottom = 0.5
+	card.offset_left = -220.0
+	card.offset_top = -175.0
+	card.offset_right = 220.0
+	card.offset_bottom = 175.0
+	card.add_theme_stylebox_override("panel", _make_hud_box_style(Color(0.07, 0.08, 0.13, 0.96), Color(0.95, 0.80, 0.32, 0.92)))
+	result_panel.add_child(card)
+	var rvb := VBoxContainer.new()
+	rvb.alignment = BoxContainer.ALIGNMENT_CENTER
+	rvb.add_theme_constant_override("separation", 10)
+	card.add_child(rvb)
 	result_label = Label.new()
 	result_label.name = "ResultLabel"
-	result_label.anchor_left = 0.5
-	result_label.anchor_top = 0.5
-	result_label.anchor_right = 0.5
-	result_label.anchor_bottom = 0.5
-	result_label.offset_left = -200
-	result_label.offset_top = -60
-	result_label.offset_right = 200
-	result_label.offset_bottom = 0
 	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	result_label.add_theme_font_size_override("font_size", 48)
+	result_label.add_theme_font_size_override("font_size", 42)
 	result_label.add_theme_color_override("font_color", Color(1, 0.92, 0.35))
-	result_panel.add_child(result_label)
+	rvb.add_child(result_label)
+	_result_sub_label = Label.new()
+	_result_sub_label.name = "ResultSubLabel"
+	_result_sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_result_sub_label.add_theme_font_size_override("font_size", 18)
+	_result_sub_label.add_theme_color_override("font_color", Color(0.90, 0.94, 1.0))
+	rvb.add_child(_result_sub_label)
+	_result_stats_label = Label.new()
+	_result_stats_label.name = "ResultStatsLabel"
+	_result_stats_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_result_stats_label.add_theme_font_size_override("font_size", 15)
+	_result_stats_label.add_theme_color_override("font_color", Color(0.76, 0.82, 0.88))
+	rvb.add_child(_result_stats_label)
+	_next_level_button = Button.new()
+	_next_level_button.name = "NextLevelButton"
+	_next_level_button.text = "Next Level ▶"
+	_next_level_button.custom_minimum_size = Vector2(220, 44)
+	_next_level_button.add_theme_font_size_override("font_size", 21)
+	_next_level_button.pressed.connect(_on_next_level)
+	rvb.add_child(_next_level_button)
+	_retry_button = Button.new()
+	_retry_button.name = "RetryButton"
+	_retry_button.text = "Retry Level"
+	_retry_button.custom_minimum_size = Vector2(220, 42)
+	_retry_button.add_theme_font_size_override("font_size", 20)
+	_retry_button.pressed.connect(_on_pause_restart)
+	rvb.add_child(_retry_button)
 	return_button = Button.new()
 	return_button.name = "ReturnButton"
-	return_button.text = "Return"
-	return_button.anchor_left = 0.5
-	return_button.anchor_top = 0.5
-	return_button.anchor_right = 0.5
-	return_button.anchor_bottom = 0.5
-	return_button.offset_left = -100
-	return_button.offset_top = 20
-	return_button.offset_right = 100
-	return_button.offset_bottom = 68
-	return_button.add_theme_font_size_override("font_size", 22)
+	return_button.text = "Main Menu"
+	return_button.custom_minimum_size = Vector2(220, 42)
+	return_button.add_theme_font_size_override("font_size", 20)
 	return_button.pressed.connect(_on_return_menu)
-	result_panel.add_child(return_button)
+	rvb.add_child(return_button)
+
 	_setup_minimap()
 	_setup_energy_hud()
 	_update_hud()
@@ -1442,7 +1963,9 @@ func _teleport_unit_cell(u: Dictionary, row: int, col: int) -> void:
 	u["home_col"] = col
 	var body: CharacterBody3D = u.get("body")
 	if body != null and is_instance_valid(body):
-		body.position = _cell_to_world(row, col) + Vector3(0, 0.12, 0)
+		var p := _cell_to_world(row, col) + Vector3(0, 0.12, 0)
+		body.position = p
+		u["target_pos"] = p
 
 
 func _fix_spawn_reachability() -> void:
@@ -1552,6 +2075,9 @@ func _possess(uid: int) -> void:
 		var bill: Sprite3D = body.get_node_or_null("Billboard") as Sprite3D
 		if bill:
 			bill.visible = show and bill.texture != null
+		var hp_bar: Node3D = other.get("hp_bar")
+		if hp_bar and is_instance_valid(hp_bar) and not show:
+			hp_bar.visible = false
 		for child in body.get_children():
 			if child is MeshInstance3D and child.name != "Mesh":
 				(child as MeshInstance3D).visible = show
@@ -1590,13 +2116,21 @@ func _possess(uid: int) -> void:
 	_cam_roll = 0.0
 	_cam_recoil_pitch = 0.0
 	_last_yaw = _yaw
-	if str(u["kind"]) == "dragon":
+	var is_dragon := (str(u["kind"]) == "dragon")
+	if _dragon_aura != null and is_instance_valid(_dragon_aura):
+		_dragon_aura.visible = is_dragon
+	if touch_attack_btn != null and is_instance_valid(touch_attack_btn):
+		touch_attack_btn.text = "🔥 FIRE" if is_dragon else "⚔ ATK"
+	if is_dragon:
 		_cam_fov_target = Cfg.FOV_DRAGON
 		_cam_fov_cur = 92.0
 		_add_cam_shake(0.45)
 		if muzzle_flash:
 			muzzle_flash.color = Color(1.0, 0.72, 0.18, 0.55)
+		if sfx:
+			sfx.play("dragon_shift", -2.5, 0.02)
 		_show_transition_banner("HERO FALLEN — YOU CONTROL THE DRAGON!", 2.8, Color(1.0, 0.85, 0.25))
+		_push_kill_feed("🔥 Dragon awakened! Breathe fire!", Color(1.0, 0.78, 0.25))
 	else:
 		_cam_fov_target = Cfg.FOV_HERO
 		_cam_fov_cur = Cfg.FOV_HERO
@@ -1830,8 +2364,7 @@ func _sync_camera() -> void:
 
 
 func _setup_touch_controls() -> void:
-	## Doom screen controls: main-view drag (move+look) + bottom-right AttackBtn.
-	## Keyboard/mouse remain. AttackBtn / minimap / menus consume their own events.
+	## Step 6: visual on-screen touch joystick indicator + circular crimson-gold AttackBtn.
 	var ui: CanvasLayer = get_node_or_null("UI") as CanvasLayer
 	if ui == null:
 		push_error("DOOM_TOUCH: UI layer missing")
@@ -1841,18 +2374,59 @@ func _setup_touch_controls() -> void:
 		touch_attack_btn = Button.new()
 		touch_attack_btn.name = "AttackBtn"
 		ui.add_child(touch_attack_btn)
-	touch_attack_btn.text = "ATK"
+	touch_attack_btn.text = "⚔ ATK"
 	touch_attack_btn.focus_mode = Control.FOCUS_NONE
 	touch_attack_btn.mouse_filter = Control.MOUSE_FILTER_STOP
 	touch_attack_btn.z_index = 30
+	touch_attack_btn.add_theme_font_size_override("font_size", 20)
+	touch_attack_btn.add_theme_color_override("font_color", Color(1.0, 0.96, 0.85))
+	var btn_n := StyleBoxFlat.new()
+	btn_n.bg_color = Color(0.72, 0.16, 0.14, 0.84)
+	btn_n.border_color = Color(1.0, 0.84, 0.32, 0.92)
+	btn_n.set_border_width_all(3)
+	btn_n.set_corner_radius_all(60)
+	var btn_p := StyleBoxFlat.new()
+	btn_p.bg_color = Color(0.95, 0.34, 0.16, 0.96)
+	btn_p.border_color = Color(1.0, 0.95, 0.55, 1.0)
+	btn_p.set_border_width_all(4)
+	btn_p.set_corner_radius_all(60)
+	touch_attack_btn.add_theme_stylebox_override("normal", btn_n)
+	touch_attack_btn.add_theme_stylebox_override("hover", btn_n)
+	touch_attack_btn.add_theme_stylebox_override("pressed", btn_p)
 	if not touch_attack_btn.button_down.is_connected(_on_touch_attack_down):
 		touch_attack_btn.button_down.connect(_on_touch_attack_down)
 	if not touch_attack_btn.button_up.is_connected(_on_touch_attack_up):
 		touch_attack_btn.button_up.connect(_on_touch_attack_up)
+	## Visual touch joystick ring + thumb knob (shown only while finger drags).
+	if _touch_joy_ring == null or not is_instance_valid(_touch_joy_ring):
+		var ring := Panel.new()
+		ring.name = "TouchJoyRing"
+		ring.size = Vector2(132, 132)
+		ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ring.z_index = 25
+		var rs := StyleBoxFlat.new()
+		rs.bg_color = Color(0.08, 0.10, 0.16, 0.32)
+		rs.border_color = Color(0.95, 0.85, 0.45, 0.62)
+		rs.set_border_width_all(2)
+		rs.set_corner_radius_all(66)
+		ring.add_theme_stylebox_override("panel", rs)
+		ring.visible = false
+		ui.add_child(ring)
+		_touch_joy_ring = ring
+		var knob := Panel.new()
+		knob.name = "TouchJoyKnob"
+		knob.size = Vector2(46, 46)
+		knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var ks := StyleBoxFlat.new()
+		ks.bg_color = Color(1.0, 0.88, 0.42, 0.78)
+		ks.set_corner_radius_all(23)
+		knob.add_theme_stylebox_override("panel", ks)
+		ring.add_child(knob)
+		_touch_joy_knob = knob
 	_layout_touch_attack()
 	if not get_viewport().size_changed.is_connected(_layout_touch_attack):
 		get_viewport().size_changed.connect(_layout_touch_attack)
-	print("DOOM_TOUCH AttackBtn+drag ready")
+	print("DOOM_TOUCH AttackBtn+drag+ring ready")
 
 
 func _layout_touch_attack() -> void:
@@ -1861,16 +2435,16 @@ func _layout_touch_attack() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	if vp.x <= 0.0 or vp.y <= 0.0:
 		vp = Vector2(1280, 720)
-	var s := clampf(minf(vp.x, vp.y) * 0.14, 72.0, 110.0)
+	var s := clampf(minf(vp.x, vp.y) * 0.15, 76.0, 114.0)
 	touch_attack_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	touch_attack_btn.anchor_left = 1.0
 	touch_attack_btn.anchor_right = 1.0
 	touch_attack_btn.anchor_top = 1.0
 	touch_attack_btn.anchor_bottom = 1.0
-	touch_attack_btn.offset_left = -16.0 - s
-	touch_attack_btn.offset_right = -16.0
-	touch_attack_btn.offset_top = -16.0 - s
-	touch_attack_btn.offset_bottom = -16.0
+	touch_attack_btn.offset_left = -20.0 - s
+	touch_attack_btn.offset_right = -20.0
+	touch_attack_btn.offset_top = -36.0 - s
+	touch_attack_btn.offset_bottom = -36.0
 	touch_attack_btn.custom_minimum_size = Vector2(s, s)
 
 
@@ -1902,6 +2476,8 @@ func _touch_clear() -> void:
 	_touch_look = 0.0
 	_touch_origin = Vector2.ZERO
 	_touch_pos = Vector2.ZERO
+	if _touch_joy_ring != null and is_instance_valid(_touch_joy_ring):
+		_touch_joy_ring.visible = false
 
 
 func _touch_update_from_pos(screen_pos: Vector2) -> void:
@@ -1916,6 +2492,12 @@ func _touch_update_from_pos(screen_pos: Vector2) -> void:
 		fx = clampf((-delta.x) / TOUCH_MAX_PULL, -1.0, 1.0)
 	_touch_fwd = fy
 	_touch_look = fx
+	if _touch_joy_ring != null and is_instance_valid(_touch_joy_ring):
+		_touch_joy_ring.visible = true
+		_touch_joy_ring.position = _touch_origin - _touch_joy_ring.size * 0.5
+		if _touch_joy_knob != null and is_instance_valid(_touch_joy_knob):
+			var clamped := delta.limit_length(44.0)
+			_touch_joy_knob.position = (_touch_joy_ring.size - _touch_joy_knob.size) * 0.5 + clamped
 
 
 func _clear_held_inputs() -> void:
@@ -1989,9 +2571,279 @@ func _unhandled_input(event: InputEvent) -> void:
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
+func _tick_ui_feedback(delta: float) -> void:
+	## Crosshair dynamic spread + gold hitmarker X.
+	_crosshair_spread = lerpf(_crosshair_spread, _bob_amount * 4.5, minf(1.0, delta * 12.0))
+	if _hitmarker_t > 0.0:
+		_hitmarker_t = maxf(0.0, _hitmarker_t - delta)
+	var gap := 7.0 + _crosshair_spread
+	var tick_len := 7.0
+	var tick_col := Color(1.0, 0.85, 0.25, 0.96) if _hitmarker_t > 0.0 else Color(1.0, 1.0, 1.0, 0.82)
+	if _ch_ticks.size() == 4:
+		var t0: ColorRect = _ch_ticks[0]  ## top
+		t0.offset_left = -1; t0.offset_right = 1; t0.offset_top = -gap - tick_len; t0.offset_bottom = -gap; t0.color = tick_col
+		var t1: ColorRect = _ch_ticks[1]  ## bottom
+		t1.offset_left = -1; t1.offset_right = 1; t1.offset_top = gap; t1.offset_bottom = gap + tick_len; t1.color = tick_col
+		var t2: ColorRect = _ch_ticks[2]  ## left
+		t2.offset_top = -1; t2.offset_bottom = 1; t2.offset_left = -gap - tick_len; t2.offset_right = -gap; t2.color = tick_col
+		var t3: ColorRect = _ch_ticks[3]  ## right
+		t3.offset_top = -1; t3.offset_bottom = 1; t3.offset_left = gap; t3.offset_right = gap + tick_len; t3.color = tick_col
+	var hm_a := clampf(_hitmarker_t / 0.18, 0.0, 1.0)
+	for hm in _hitmarker_lines:
+		(hm as ColorRect).color = Color(1.0, 0.86, 0.22, hm_a)
+	## 4-edge directional damage vignettes.
+	for side in _dmg_vignettes.keys():
+		var a := maxf(0.0, float(_dmg_vig_alpha.get(side, 0.0)) - delta * 2.1)
+		_dmg_vig_alpha[side] = a
+		var rect: ColorRect = _dmg_vignettes[side]
+		if rect and is_instance_valid(rect):
+			rect.color.a = a
+	## Kill feed auto-expire & fade.
+	var kf_i := 0
+	while kf_i < _kill_feed_items.size():
+		var item: Dictionary = _kill_feed_items[kf_i]
+		item["ttl"] = float(item["ttl"]) - delta
+		var n: Label = item.get("node")
+		if float(item["ttl"]) <= 0.0 or n == null or not is_instance_valid(n):
+			if n and is_instance_valid(n):
+				n.queue_free()
+			_kill_feed_items.remove_at(kf_i)
+			continue
+		if float(item["ttl"]) < 0.7:
+			n.modulate.a = clampf(float(item["ttl"]) / 0.7, 0.0, 1.0)
+		kf_i += 1
+	## Rotate & pulse Fortress golden beacon.
+	if _fortress_beacon != null and is_instance_valid(_fortress_beacon):
+		var orb := _fortress_beacon.get_node_or_null("BeaconOrb") as Node3D
+		if orb:
+			orb.rotation.y += delta * 1.6
+			orb.position.y = 3.2 + sin(_elapsed * 2.5) * 0.35
+
+
+func _tick_units_visual(delta: float) -> void:
+	## Smooth AI position interpolation, walk bob, hit-flash decay, and 3D HP bars.
+	var ctrl := _get_unit(control_uid)
+	var ctrl_pos := Vector3.ZERO
+	if not ctrl.is_empty():
+		var cb: CharacterBody3D = ctrl.get("body")
+		if cb and is_instance_valid(cb):
+			ctrl_pos = cb.global_position
+	for u in units:
+		if not u.get("alive", false):
+			continue
+		var body: CharacterBody3D = u.get("body")
+		if body == null or not is_instance_valid(body):
+			continue
+		var is_ctrl := (int(u["uid"]) == control_uid)
+		var kb: Vector3 = u.get("knockback", Vector3.ZERO)
+		if kb.length_squared() > 0.0001:
+			u["knockback"] = kb.lerp(Vector3.ZERO, minf(1.0, delta * 12.0))
+			kb = u["knockback"]
+		if not is_ctrl:
+			var tgt: Vector3 = u.get("target_pos", body.position)
+			var goal := tgt + kb
+			var prev := body.position
+			body.position = body.position.lerp(goal, minf(1.0, delta * 9.5))
+			var moved := Vector2(body.position.x - prev.x, body.position.z - prev.z).length()
+			var bill: Sprite3D = body.get_node_or_null("Billboard") as Sprite3D
+			if bill:
+				var base_y := float(u.get("base_spr_y", 1.05))
+				if moved > 0.004:
+					u["walk_bob"] = float(u.get("walk_bob", 0.0)) + delta * 11.0
+					bill.position.y = base_y + absf(sin(float(u["walk_bob"]))) * 0.11
+				else:
+					bill.position.y = lerpf(bill.position.y, base_y, minf(1.0, delta * 10.0))
+				var fl := float(u.get("hit_flash_t", 0.0))
+				if fl > 0.0:
+					fl = maxf(0.0, fl - delta)
+					u["hit_flash_t"] = fl
+					bill.modulate = Color(2.4, 0.55, 0.55, 1.0) if fl > 0.05 else Color(1.0, 1.0, 1.0, 1.0)
+				else:
+					bill.modulate = Color(1.0, 1.0, 1.0, 1.0)
+		## 3D HP bar above non-controlled alive units (shown if damaged or within 16m).
+		var hp_bar: Node3D = u.get("hp_bar")
+		if hp_bar and is_instance_valid(hp_bar):
+			if is_ctrl:
+				hp_bar.visible = false
+			else:
+				var hp := int(u.get("hp", 0))
+				var mx := maxi(1, int(u.get("max_hp", 10)))
+				var dist_p := body.global_position.distance_to(ctrl_pos)
+				var show_bar := (hp < mx) or (dist_p <= 16.0)
+				hp_bar.visible = show_bar
+				if show_bar:
+					var frac := clampf(float(hp) / float(mx), 0.0, 1.0)
+					var fill: MeshInstance3D = u.get("hp_fill")
+					if fill and is_instance_valid(fill):
+						fill.scale.x = maxf(0.02, frac)
+					var fmat: StandardMaterial3D = u.get("hp_fill_mat")
+					if fmat:
+						if int(u.get("team", 2)) != Cfg.TEAM_ENEMY:
+							fmat.albedo_color = Color(0.25, 0.88, 0.42)
+						elif frac > 0.55:
+							fmat.albedo_color = Color(0.95, 0.30, 0.22)
+						elif frac > 0.25:
+							fmat.albedo_color = Color(1.0, 0.65, 0.15)
+						else:
+							fmat.albedo_color = Color(1.0, 0.15, 0.15)
+
+
+func _ensure_proj_root() -> void:
+	if _proj_root != null and is_instance_valid(_proj_root):
+		return
+	_proj_root = Node3D.new()
+	_proj_root.name = "Projectiles"
+	add_child(_proj_root)
+
+
+func _spawn_projectile(origin: Vector3, dir: Vector3, speed: float, owner_uid: int, kind: String, dmg: int, hit_r: float, color: Color) -> void:
+	_ensure_proj_root()
+	var root := Node3D.new()
+	root.name = "Proj_%s" % kind
+	root.position = origin
+	var orb := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	var rad := 0.24 if kind == "dragon" else (0.18 if kind == "hero" else 0.16)
+	sm.radius = rad
+	sm.height = rad * 2.0
+	sm.radial_segments = 8
+	sm.rings = 6
+	var mat := _compat_mat(color, color * 0.85)
+	sm.material = mat
+	orb.mesh = sm
+	orb.material_override = mat
+	root.add_child(orb)
+	## Inner bright core for crisp readability in 3D corridors.
+	var core := MeshInstance3D.new()
+	var cm := SphereMesh.new()
+	cm.radius = rad * 0.55
+	cm.height = rad * 1.1
+	cm.radial_segments = 6
+	cm.rings = 4
+	var cmat := _compat_mat(Color(1.0, 0.98, 0.88), Color(1.0, 0.96, 0.78))
+	cm.material = cmat
+	core.mesh = cm
+	core.material_override = cmat
+	root.add_child(core)
+	_proj_root.add_child(root)
+	_projectiles.append({
+		"node": root,
+		"pos": origin,
+		"vel": dir.normalized() * speed,
+		"owner_uid": owner_uid,
+		"kind": kind,
+		"dmg": dmg,
+		"hit_r": hit_r,
+		"color": color,
+		"ttl": Cfg.SHOOT_RANGE / maxf(1.0, speed),
+	})
+
+
+func _tick_projectiles(delta: float) -> void:
+	var i := 0
+	while i < _projectiles.size():
+		var p: Dictionary = _projectiles[i]
+		var node: Node3D = p.get("node")
+		p["ttl"] = float(p["ttl"]) - delta
+		if float(p["ttl"]) <= 0.0 or node == null or not is_instance_valid(node):
+			if node and is_instance_valid(node):
+				node.queue_free()
+			_projectiles.remove_at(i)
+			continue
+		var vel: Vector3 = p["vel"]
+		var cur_pos: Vector3 = p["pos"]
+		var step_vec := vel * delta
+		var sub_steps := maxi(1, int(ceil(step_vec.length() / (Cfg.CELL_M * 0.35))))
+		var hit_done := false
+		var owner_uid: int = int(p["owner_uid"])
+		var hit_r: float = float(p["hit_r"])
+		for _s in range(sub_steps):
+			cur_pos += step_vec / float(sub_steps)
+			var cell := _world_to_cell(cur_pos)
+			if cell.x < 0 or cell.y < 0 or cell.x >= grid_n or cell.y >= grid_n or (not walk[cell.x][cell.y] and not _is_fortress_scaled(cell.x, cell.y)):
+				_spawn_burst_particles(cur_pos, p["color"], 4)
+				hit_done = true
+				break
+			for t in units:
+				if not t.get("alive", false) or int(t["uid"]) == owner_uid:
+					continue
+				if not _is_valid_target(owner_uid, int(t["uid"])):
+					continue
+				var tb: CharacterBody3D = t["body"]
+				if tb == null or not is_instance_valid(tb):
+					continue
+				var d := Vector2(tb.global_position.x - cur_pos.x, tb.global_position.z - cur_pos.z).length()
+				if d <= hit_r:
+					var yaw_hit := atan2(-vel.x, -vel.z)
+					_spawn_hit_fx(str(p["kind"]), "ranged", tb.global_position, yaw_hit, "proj_hit")
+					_spawn_burst_particles(cur_pos, p["color"], 6)
+					_apply_damage(owner_uid, int(t["uid"]), int(p["dmg"]), cur_pos)
+					hit_done = true
+					break
+			if hit_done:
+				break
+		if hit_done:
+			if node and is_instance_valid(node):
+				node.queue_free()
+			_projectiles.remove_at(i)
+			continue
+		p["pos"] = cur_pos
+		node.position = cur_pos
+		node.rotation.y += delta * 6.0
+		i += 1
+
+
+func _spawn_burst_particles(at: Vector3, color: Color, count: int = 6) -> void:
+	_ensure_fx_root()
+	if _particles.size() > 48:
+		return
+	var mat := _compat_mat(color, color * 0.6)
+	for _i in range(count):
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		var s := randf_range(0.08, 0.16)
+		bm.size = Vector3(s, s, s)
+		bm.material = mat
+		mi.mesh = bm
+		mi.material_override = mat
+		mi.position = at + Vector3(randf_range(-0.2, 0.2), randf_range(0.0, 0.35), randf_range(-0.2, 0.2))
+		_fx_root.add_child(mi)
+		var ang := randf() * TAU
+		var spd := randf_range(2.2, 5.2)
+		_particles.append({
+			"node": mi,
+			"vel": Vector3(cos(ang) * spd, randf_range(2.5, 5.8), sin(ang) * spd),
+			"ttl": randf_range(0.26, 0.48),
+		})
+
+
+func _tick_particles(delta: float) -> void:
+	var i := 0
+	while i < _particles.size():
+		var pt: Dictionary = _particles[i]
+		var n: Node3D = pt.get("node")
+		pt["ttl"] = float(pt["ttl"]) - delta
+		if float(pt["ttl"]) <= 0.0 or n == null or not is_instance_valid(n):
+			if n and is_instance_valid(n):
+				n.queue_free()
+			_particles.remove_at(i)
+			continue
+		var v: Vector3 = pt["vel"]
+		v.y -= 13.5 * delta
+		pt["vel"] = v
+		n.position += v * delta
+		if n.position.y < 0.06:
+			n.position.y = 0.06
+			v.y = absf(v.y) * 0.35
+			pt["vel"] = v
+		n.rotation += Vector3(5.0, 7.0, 4.0) * delta
+		i += 1
+
+
 func _physics_process(delta: float) -> void:
 	_elapsed += delta
 	_shoot_cd = maxf(0.0, _shoot_cd - delta)
+	_footstep_cd = maxf(0.0, _footstep_cd - delta)
 	_cam_shake = maxf(0.0, _cam_shake - delta * 2.6)
 	_cam_recoil_pitch = lerpf(_cam_recoil_pitch, 0.0, minf(1.0, delta * 14.0))
 	var want_fov := _cam_fov_target + (Cfg.FOV_SPRINT_BONUS if _is_sprinting else 0.0)
@@ -2004,12 +2856,17 @@ func _physics_process(delta: float) -> void:
 			_transition_banner.modulate.a = clampf(_transition_timer / 0.6, 0.0, 1.0)
 	_tick_sword(delta)
 	_tick_fx_nodes(delta)
+	_tick_particles(delta)
+	_tick_ui_feedback(delta)
 	if muzzle_flash and muzzle_flash.color.a > 0.0:
 		muzzle_flash.color.a = maxf(0.0, muzzle_flash.color.a - delta * 4.0)
 	if _match_over:
 		return
 	_drive_player(delta)
 	_tick_ai(delta)
+	_tick_units_visual(delta)
+	_tick_projectiles(delta)
+	_tick_pickups(delta)
 	## Keep 4-dir billboards synced with facing (tex swap only).
 	if int(_elapsed * 6.0) % 2 == 0:
 		_refresh_all_billboards()
@@ -2069,15 +2926,20 @@ func _drive_player(delta: float) -> void:
 	var prev_pos := body.position
 	if _player_vel.length_squared() > 0.0001:
 		body.position = _resolve_player_move(body.position, _player_vel * delta, kind)
+	u["target_pos"] = body.position
 	body.velocity = Vector3.ZERO
 
-	## Compute actual horizontal motion for grounded view-bob (no bobbing when blocked by a wall).
+	## Compute actual horizontal motion for grounded view-bob + soft footsteps.
 	var moved_xz := Vector2(body.position.x - prev_pos.x, body.position.z - prev_pos.z).length()
 	var actual_spd := moved_xz / maxf(delta, 0.001)
 	var spd_ratio := clampf(actual_spd / Cfg.MOVE_SPEED, 0.0, 1.3)
 	if spd_ratio > 0.08:
 		_bob_phase += delta * Cfg.BOB_FREQ * (0.85 + 0.35 * spd_ratio)
 		_bob_amount = lerpf(_bob_amount, minf(1.0, spd_ratio), minf(1.0, delta * 10.0))
+		if _footstep_cd <= 0.0 and spd_ratio > 0.35:
+			_footstep_cd = 0.34 if _is_sprinting else 0.44
+			if sfx:
+				sfx.play("footstep", -14.0, 0.12)
 	else:
 		_bob_amount = lerpf(_bob_amount, 0.0, minf(1.0, delta * 10.0))
 	var target_roll := -strafe_input * deg_to_rad(Cfg.STRAFE_ROLL_DEG) * minf(1.0, spd_ratio + 0.25)
@@ -2097,22 +2959,24 @@ func _try_shoot() -> void:
 	if u.is_empty() or not u["alive"]:
 		return
 	_shoot_cd = Cfg.SHOOT_CD
-	## All kinds: gun-like ranged hitscan (Jacky 2026-11-06). Hero still swings ViewSword FX.
 	var kind := str(u["kind"])
-	var is_melee_view := (kind == "hero")
-	if is_melee_view:
+	var is_hero := (kind == "hero")
+	var is_dragon := (kind == "dragon")
+	if is_hero:
 		_sword_swing_t = SWORD_SWING_DUR
-	_cam_recoil_pitch = minf(deg_to_rad(6.0), _cam_recoil_pitch + deg_to_rad(1.5 if kind == "dragon" else 0.9))
-	_add_cam_shake(0.18 if kind == "dragon" else 0.10)
+	_cam_recoil_pitch = minf(deg_to_rad(6.0), _cam_recoil_pitch + deg_to_rad(1.6 if is_dragon else 0.9))
+	_add_cam_shake(0.20 if is_dragon else 0.11)
+	_crosshair_spread = minf(14.0, _crosshair_spread + 6.5)
 	if muzzle_flash:
-		if kind == "dragon":
-			muzzle_flash.color = Color(1, 0.55, 0.15, 0.45)
-		elif is_melee_view:
-			muzzle_flash.color = Color(1, 0.95, 0.55, 0.22)
+		if is_dragon:
+			muzzle_flash.color = Color(1, 0.52, 0.12, 0.36)
+		elif is_hero:
+			muzzle_flash.color = Color(0.95, 0.90, 1.0, 0.16)
 		else:
-			muzzle_flash.color = Color(1, 0.9, 0.4, 0.35)
+			muzzle_flash.color = Color(1, 0.9, 0.4, 0.28)
 	var body: CharacterBody3D = u["body"]
-	var origin := body.global_position + Vector3(0, Cfg.EYE_H, 0)
+	var eye_h := Cfg.EYE_H_DRAGON if is_dragon else Cfg.EYE_H
+	var origin := body.global_position + Vector3(0, eye_h - 0.15, 0)
 	var dir := Vector3(-sin(_yaw), 0.0, -cos(_yaw)).normalized()
 	if cam:
 		dir = -cam.global_transform.basis.z
@@ -2120,10 +2984,33 @@ func _try_shoot() -> void:
 		if dir.length() < 0.01:
 			dir = Vector3(-sin(_yaw), 0.0, -cos(_yaw))
 		dir = dir.normalized()
-		origin = cam.global_position
-	var max_dist := Cfg.SHOOT_RANGE
-	## Soft-lock: bias aim toward nearest hostile in wide forward cone (easy hit).
-	var lock_uid := _shoot_soft_lock(origin, dir, max_dist, control_uid)
+		origin = cam.global_position + Vector3(0, -0.15, 0) + dir * 0.45
+
+	## Hero: wide close-range melee sword cleave (2 dmg) + Arcane Blade Wave projectile (1 dmg).
+	## Dragon: flame breath cone scorch (2 dmg) + blazing Dragon Fireball projectile (2 dmg).
+	var melee_hit_any := false
+	var cleave_range := 4.3 if is_dragon else Cfg.MELEE_CLEAVE_RANGE
+	var cleave_cos := cos(deg_to_rad(Cfg.MELEE_CLEAVE_ARC_DEG))
+	var cleave_dmg := Cfg.DRAGON_BREATH_DAMAGE if is_dragon else Cfg.HERO_MELEE_DAMAGE
+	for t in units:
+		if not t.get("alive", false) or int(t["uid"]) == control_uid:
+			continue
+		if not _is_valid_target(control_uid, int(t["uid"])):
+			continue
+		var tb: CharacterBody3D = t["body"]
+		var to_t := tb.global_position - body.global_position
+		to_t.y = 0.0
+		var dist := to_t.length()
+		if dist <= cleave_range and dist > 0.05:
+			if to_t.normalized().dot(dir) >= cleave_cos and _has_clear_los_world(body.global_position, tb.global_position):
+				_spawn_hit_fx(kind, "melee", tb.global_position, _yaw, "cleave")
+				_spawn_burst_particles(tb.global_position + Vector3(0, 1.0, 0), Color(1.0, 0.72, 0.25) if is_dragon else Color(0.85, 0.75, 1.0), 7)
+				_apply_damage(control_uid, int(t["uid"]), cleave_dmg, body.global_position)
+				melee_hit_any = true
+
+	## Soft-lock aims ranged projectile cleanly toward nearest visible hostile in forward cone.
+	var proj_dir := dir
+	var lock_uid := _shoot_soft_lock(origin, dir, Cfg.SHOOT_RANGE, control_uid)
 	if lock_uid >= 0:
 		var lu := _get_unit(lock_uid)
 		if not lu.is_empty():
@@ -2131,67 +3018,19 @@ func _try_shoot() -> void:
 			var to_lock := lb.global_position - origin
 			to_lock.y = 0.0
 			if to_lock.length() > 0.05:
-				dir = to_lock.normalized()
-	if kind == "dragon":
-		_spawn_dragon_breath_fx(origin, dir)
-	## Hitscan: fat radius along ray; stop at wall; first valid enemy near ray.
-	var step := Cfg.CELL_M * 0.40
-	var dist := 0.0
-	var hit_uid := -1
-	var hit_at := max_dist
-	var hit_pos := origin + dir * max_dist
-	var hit_wall := false
-	var hit_r: float = Cfg.SHOOT_HIT_RADIUS
-	while dist < max_dist:
-		dist += step
-		var p: Vector3 = origin + dir * dist
-		var cell := _world_to_cell(p)
-		if cell.x < 0 or cell.y < 0 or cell.x >= grid_n or cell.y >= grid_n:
-			hit_at = dist
-			hit_pos = p
-			hit_wall = true
-			break
-		if not walk[cell.x][cell.y] and not _is_fortress_scaled(cell.x, cell.y):
-			hit_at = dist
-			hit_pos = p
-			hit_wall = true
-			break
-		for t in units:
-			if not t["alive"] or int(t["uid"]) == control_uid:
-				continue
-			if not _is_valid_target(control_uid, int(t["uid"])):
-				continue
-			var tb: CharacterBody3D = t["body"]
-			var tp := tb.global_position
-			tp.y = p.y
-			if tp.distance_to(p) <= hit_r:
-				hit_uid = int(t["uid"])
-				hit_at = dist
-				hit_pos = tb.global_position
-				break
-		if hit_uid >= 0:
-			break
-	## Fallback: if ray grazed past soft-lock target still in cone+LOS, count as hit.
-	if hit_uid < 0 and lock_uid >= 0:
-		var lu2 := _get_unit(lock_uid)
-		if not lu2.is_empty() and lu2["alive"]:
-			var lb2: CharacterBody3D = lu2["body"]
-			var d2: float = origin.distance_to(lb2.global_position)
-			if d2 <= max_dist and _has_clear_los_world(origin, lb2.global_position):
-				hit_uid = lock_uid
-				hit_at = d2
-				hit_pos = lb2.global_position
-	## All player shots are ranged (gun-like); hero keeps sword swing visual only.
-	var style := "ranged"
-	_spawn_tracer(origin, dir, hit_at)
-	if hit_uid >= 0:
-		var tgt := _get_unit(hit_uid)
-		_spawn_hit_fx(kind, style, hit_pos, _yaw, "hit")
-		_apply_damage(control_uid, hit_uid, Cfg.SHOOT_DAMAGE)
-		print("DOOM_SHOT hit kind=%s hp=%d style=%s" % [tgt["kind"], int(tgt["hp"]), style])
+				proj_dir = to_lock.normalized()
+
+	if is_dragon:
+		if sfx:
+			sfx.play("fire_breath", -3.5, 0.06)
+		_spawn_dragon_breath_fx(origin, proj_dir)
+		_spawn_projectile(origin, proj_dir, Cfg.DRAGON_PROJ_SPEED, control_uid, "dragon", Cfg.DRAGON_BREATH_DAMAGE, 1.05, Color(1.0, 0.45, 0.08))
 	else:
-		_spawn_hit_fx(kind, style, hit_pos, _yaw, "wall" if hit_wall else "miss")
-		print("DOOM_SHOT miss wall=%s" % hit_wall)
+		if sfx:
+			sfx.play("sword_swing", -4.5, 0.07)
+			if not melee_hit_any:
+				sfx.play("magic_shot", -9.0, 0.06)
+		_spawn_projectile(origin, proj_dir, Cfg.PLAYER_PROJ_SPEED, control_uid, kind, Cfg.SHOOT_DAMAGE, Cfg.PROJ_HIT_RADIUS, Color(0.72, 0.55, 1.0))
 
 
 func _shoot_soft_lock(origin: Vector3, aim_dir: Vector3, max_dist: float, attacker_uid: int) -> int:
@@ -2322,7 +3161,7 @@ func _is_valid_target(attacker_uid: int, target_uid: int) -> bool:
 	return tt == Cfg.TEAM_ENEMY
 
 
-func _apply_damage(attacker_uid: int, target_uid: int, dmg: int) -> void:
+func _apply_damage(attacker_uid: int, target_uid: int, dmg: int, from_pos: Vector3 = Vector3(1e20, 0.0, 0.0)) -> void:
 	var atk := _get_unit(attacker_uid)
 	var t := _get_unit(target_uid)
 	if t.is_empty() or not t["alive"]:
@@ -2336,15 +3175,38 @@ func _apply_damage(attacker_uid: int, target_uid: int, dmg: int) -> void:
 		if atk_kind == "knight" and tgt_kind in ["hero", "dragon"]:
 			return
 	t["hp"] = int(t["hp"]) - dmg
-	## Player vessels (hero/dragon) show hurt FX when hit.
+	t["hit_flash_t"] = 0.16
+	var tb: CharacterBody3D = t.get("body")
+	## Knockback impulse away from attacker/projectile origin.
+	var has_src := from_pos.x < 1e15
+	var src_pos := from_pos
+	if not has_src and not atk.is_empty():
+		var ab: CharacterBody3D = atk.get("body")
+		if ab and is_instance_valid(ab):
+			src_pos = ab.global_position
+			has_src = true
+	if tb and is_instance_valid(tb) and has_src and target_uid != control_uid:
+		var push := tb.global_position - src_pos
+		push.y = 0.0
+		if push.length() > 0.05:
+			t["knockback"] = push.normalized() * 0.36
+	## Player scored a hit → crisp hitmarker + impact SFX!
+	if attacker_uid == control_uid and target_uid != control_uid:
+		_hitmarker_t = 0.18
+		if sfx:
+			sfx.play("hit_enemy", -4.5, 0.08)
+	## Player vessels (hero/dragon) show hurt FX + directional damage vignette + hurt SFX.
 	var tk := str(t["kind"])
 	if tk in ["hero", "dragon"]:
-		var tb: CharacterBody3D = t["body"]
 		if tb and is_instance_valid(tb):
 			var ak := str(atk.get("kind", "orc")) if not atk.is_empty() else "orc"
 			_spawn_hit_fx(ak, "melee", tb.global_position, 0.0, "hurt")
 		if target_uid == control_uid:
 			_spawn_hurt_flash()
+			if has_src:
+				_trigger_dmg_direction(src_pos)
+			if sfx:
+				sfx.play("player_hurt", -3.0, 0.08)
 	if int(t["hp"]) <= 0:
 		_kill_unit(target_uid, attacker_uid)
 
@@ -2355,31 +3217,49 @@ func _kill_unit(uid: int, _by: int) -> void:
 		return
 	u["alive"] = false
 	u["hp"] = 0
+	var kind := str(u["kind"])
+	var death_pos := Vector3.ZERO
 	var body: CharacterBody3D = u["body"]
 	if body and is_instance_valid(body):
+		death_pos = body.global_position
 		body.visible = false
 		body.collision_layer = 0
 		body.collision_mask = 0
-	print("DOOM_KILL kind=%s uid=%d" % [u["kind"], uid])
+	var hp_bar: Node3D = u.get("hp_bar")
+	if hp_bar and is_instance_valid(hp_bar):
+		hp_bar.visible = false
+	_spawn_burst_particles(death_pos + Vector3(0, 1.0, 0), Cfg.color_for(kind), 9)
+	if kind in ["orc", "elf", "dwarf"]:
+		_kills_count += 1
+		if sfx:
+			sfx.play("kill_enemy", -3.5, 0.06)
+		_push_kill_feed("⚔ %s defeated! (+Energy Orb)" % kind.capitalize(), Color(1.0, 0.88, 0.38))
+		_spawn_pickup(death_pos, Cfg.PICKUP_DROP_HEAL, true)
+	elif kind == "knight":
+		_push_kill_feed("🛡 Allied Knight fell!", Color(0.65, 0.78, 1.0))
+	print("DOOM_KILL kind=%s uid=%d" % [kind, uid])
 	if uid == hero_uid and not _possessed_dragon:
-		## Spec: hero death → control dragon (not Game Over).
+		## Spec: hero death → control dragon (not Game Over unless dragon is also dead).
 		var d := _get_unit(dragon_uid)
 		if not d.is_empty() and d["alive"]:
 			_possessed_dragon = true
 			_possess(dragon_uid)
-			hint_label.text = "Hero down — you control the Dragon. Reach castle or wipe enemies."
+			hint_label.text = "Hero down — you control the Dragon! Breathe fire & reach the castle."
 			print("DOOM_HERO_DOWN possess_dragon=1")
 		else:
 			print("DOOM_HERO_DOWN dragon_also_dead")
-	if uid == control_uid and uid == dragon_uid and _possessed_dragon:
-		## Both player vessels dead — lose overlay but allow return.
+			if not _match_over:
+				_end_match("You Lose", "both_down")
+	elif uid == control_uid and uid == dragon_uid and _possessed_dragon:
 		if not _match_over:
-			_show_result("You Lose", "both_down")
+			_end_match("You Lose", "both_down")
 
 
 func _sync_cells() -> void:
 	for u in units:
 		if not u["alive"]:
+			continue
+		if int(u["uid"]) != control_uid:
 			continue
 		var body: CharacterBody3D = u["body"]
 		if body == null or not is_instance_valid(body):
@@ -2517,7 +3397,7 @@ func _ai_bfs_next_step(kind: String, sr: int, sc: int, tr: int, tc: int, ignore_
 ## Apply one BFS step toward (tr,tc); face move dir (never wall-stare foe). Returns true if moved.
 func _ai_bfs_step_to(u: Dictionary, kind: String, tr: int, tc: int) -> bool:
 	var body: CharacterBody3D = u["body"]
-	var cur := _world_to_cell(body.global_position)
+	var cur := Vector2i(int(u["row"]), int(u["col"]))
 	if cur.x == tr and cur.y == tc:
 		return false
 	## Clamp fortress-interior targets for non-hero/dragon.
@@ -2533,12 +3413,13 @@ func _ai_bfs_step_to(u: Dictionary, kind: String, tr: int, tc: int) -> bool:
 	var nc: int = cur.y + step.y
 	if not _can_walk(nr, nc, kind) or _blocked_by_unit(nr, nc, int(u["uid"])):
 		return false
-	var prev_pos := body.global_position
-	body.position = _cell_to_world(nr, nc) + Vector3(0, 0.12, 0)
+	var prev_pos := _cell_to_world(cur.x, cur.y) + Vector3(0, 0.12, 0)
+	var dest_pos := _cell_to_world(nr, nc) + Vector3(0, 0.12, 0)
+	u["target_pos"] = dest_pos
 	u["row"] = nr
 	u["col"] = nc
 	## Face move direction only — no look_at enemy through walls.
-	var move_dir: Vector3 = body.global_position - prev_pos
+	var move_dir: Vector3 = dest_pos - prev_pos
 	move_dir.y = 0.0
 	if move_dir.length() < 0.01:
 		move_dir = Vector3(0, 0, -1)
@@ -2560,7 +3441,8 @@ func _ai_step_toward(u: Dictionary, target: Vector3, kind: String, face_target: 
 			var ap := _fortress_approach_cell_for(u) if not u.is_empty() else _fortress_approach_cell(kind)
 			if ap.x >= 0:
 				target = _cell_to_world(ap.x, ap.y)
-	var pos := body.global_position
+	var cur := Vector2i(int(u["row"]), int(u["col"]))
+	var pos := _cell_to_world(cur.x, cur.y) + Vector3(0, 0.12, 0)
 	var to := target - pos
 	to.y = 0.0
 	if to.length() < 0.4:
@@ -2577,7 +3459,6 @@ func _ai_step_toward(u: Dictionary, target: Vector3, kind: String, face_target: 
 		## Try cardinal neighbors closer to target
 		var best_d := pos.distance_to(target)
 		var best := Vector2i(-1, -1)
-		var cur := _world_to_cell(pos)
 		for d in [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)]:
 			var nr: int = cur.x + d.x
 			var nc: int = cur.y + d.y
@@ -2595,20 +3476,20 @@ func _ai_step_toward(u: Dictionary, target: Vector3, kind: String, face_target: 
 			moved = true
 	if not moved:
 		## DM-aligned BFS detour when greedy hits a wall (fixes orc wall-stare).
-		var cur2 := _world_to_cell(pos)
 		var tcell2 := _world_to_cell(target)
 		if _ai_bfs_step_to(u, kind, tcell2.x, tcell2.y):
 			return
 		_smoke_wall_stare_blocked += 1
 		return
-	body.position = _cell_to_world(dest_cell.x, dest_cell.y) + Vector3(0, 0.12, 0)
+	var dest_pos := _cell_to_world(dest_cell.x, dest_cell.y) + Vector3(0, 0.12, 0)
+	u["target_pos"] = dest_pos
 	u["row"] = dest_cell.x
 	u["col"] = dest_cell.y
 	var look := Vector3(target.x, body.position.y, target.z)
 	## Only face target when caller asked AND clear LOS — never empty-stare through a wall.
-	var can_face_tgt := face_target and _has_clear_los_world(body.global_position, target)
+	var can_face_tgt := face_target and _has_clear_los_world(dest_pos, target)
 	if not can_face_tgt:
-		var move_dir: Vector3 = body.global_position - pos
+		var move_dir: Vector3 = dest_pos - pos
 		move_dir.y = 0.0
 		if move_dir.length() < 0.01:
 			move_dir = Vector3(0, 0, -1)
@@ -2629,15 +3510,13 @@ func _blocked_by_unit(row: int, col: int, ignore_uid: int) -> bool:
 
 
 func _ai_try_attack(u: Dictionary, melee: bool) -> void:
-	## melee flag retained for callers; all kinds can also fire ranged (gun-like).
-	## Spec: only attack when in range AND clear LOS — never wall-spam / empty stare-fire.
+	## Close melee strikes immediately; ranged attacks launch visible dodgeable 3D projectiles.
 	if float(u["atk_cd"]) > 0.0:
 		return
 	var body: CharacterBody3D = u["body"]
 	var best_uid := -1
 	var best_d := 1e9
 	var range_m: float = Cfg.AI_ATTACK_RANGE_MELEE if melee else Cfg.AI_ATTACK_RANGE_RANGED
-	## Even when caller asks melee, still allow ranged reach so hits land easily.
 	if melee:
 		range_m = maxf(range_m, Cfg.AI_ATTACK_RANGE_RANGED * 0.85)
 	for t in units:
@@ -2649,11 +3528,9 @@ func _ai_try_attack(u: Dictionary, melee: bool) -> void:
 		var d: float = body.global_position.distance_to(tb.global_position)
 		if d > range_m or d >= best_d:
 			continue
-		## Jacky 2026-11-07: AI effective range = axial LOS (same row/col, no wall). No diagonal wall-spam.
 		if not _ai_has_axial_shot(int(u["uid"]), int(t["uid"])):
 			_smoke_los_blocked += 1
 			continue
-		## Extra world walk-ray safety (scaled grid).
 		if not _has_clear_los_world(body.global_position, tb.global_position):
 			_smoke_los_blocked += 1
 			continue
@@ -2661,20 +3538,30 @@ func _ai_try_attack(u: Dictionary, melee: bool) -> void:
 		best_d = d
 		best_uid = int(t["uid"])
 	if best_uid >= 0:
-		var use_melee := melee and best_d <= Cfg.AI_ATTACK_RANGE_MELEE * 1.15
-		u["atk_cd"] = 0.55 if use_melee else 0.75
+		var use_melee := best_d <= Cfg.AI_ATTACK_RANGE_MELEE * 1.15
+		u["atk_cd"] = (0.60 if use_melee else 0.92) * Cfg.ai_interval_mult()
 		var tgt := _get_unit(best_uid)
+		var akind := str(u["kind"])
 		var style := "melee" if use_melee else "ranged"
-		var yaw_atk := body.rotation.y
 		if not tgt.is_empty():
 			var tb2: CharacterBody3D = tgt["body"]
 			var to := tb2.global_position - body.global_position
-			yaw_atk = atan2(-to.x, -to.z)
+			to.y = 0.0
+			var yaw_atk := atan2(-to.x, -to.z)
 			body.look_at(Vector3(tb2.global_position.x, body.position.y, tb2.global_position.z), Vector3.UP)
 			u["facing_yaw"] = body.rotation.y
 			_apply_unit_billboard(u)
-			_spawn_hit_fx(str(u["kind"]), style, tb2.global_position, yaw_atk, "ai_hit")
-		_apply_damage(int(u["uid"]), best_uid, 1)
+			if use_melee:
+				_spawn_hit_fx(akind, style, tb2.global_position, yaw_atk, "ai_hit")
+				_apply_damage(int(u["uid"]), best_uid, 1, body.global_position)
+			else:
+				var p_origin := body.global_position + Vector3(0, 1.15, 0)
+				var p_dir := to.normalized() if to.length() > 0.05 else Vector3(0, 0, -1)
+				var p_spd := Cfg.enemy_proj_speed() if int(u["team"]) == Cfg.TEAM_ENEMY else 20.0
+				var p_col := Cfg.color_for(akind)
+				_spawn_projectile(p_origin + p_dir * 0.45, p_dir, p_spd, int(u["uid"]), akind, 1, 0.72, p_col)
+				if sfx and best_d < 22.0:
+					sfx.play("enemy_shot", -11.0, 0.09)
 
 
 func _ai_try_attack_ranged(u: Dictionary) -> void:
@@ -3214,20 +4101,62 @@ func _end_match(text: String, reason: String) -> void:
 		return
 	_match_over = true
 	_clear_held_inputs()
+	if sfx:
+		if text == "You Win":
+			sfx.play("victory", -3.0, 0.0)
+		else:
+			sfx.play("defeat", -3.0, 0.0)
 	_show_result(text, reason)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	print("DOOM_RESULT %s reason=%s" % [text, reason])
 
 
+func _format_time(sec: float) -> String:
+	var total := maxi(0, int(sec))
+	return "%02d:%02d" % [int(total / 60), total % 60]
+
+
 func _show_result(text: String, reason: String) -> void:
 	_clear_held_inputs()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	result_label.text = text
+	var is_win := (text == "You Win")
+	result_label.text = "VICTORY!" if is_win else "DEFEAT"
+	result_label.add_theme_color_override("font_color", Color(1.0, 0.90, 0.30) if is_win else Color(1.0, 0.35, 0.30))
+	if _result_sub_label != null and is_instance_valid(_result_sub_label):
+		match reason:
+			"castle":
+				_result_sub_label.text = "You reached the Fortress!"
+			"wipe":
+				_result_sub_label.text = "All enemies vanquished!"
+			_:
+				_result_sub_label.text = "Both Hero and Dragon have fallen."
+	if _result_stats_label != null and is_instance_valid(_result_stats_label):
+		_result_stats_label.text = "Level %d (%s)  •  Time %s  •  Enemies Defeated: %d" % [
+			Data.display_level_number(), Cfg.difficulty.capitalize(), _format_time(_elapsed), _kills_count
+		]
+	if _next_level_button != null and is_instance_valid(_next_level_button):
+		var has_next := is_win and Cfg.has_next_level(Data.level_id)
+		_next_level_button.visible = has_next
+		if has_next:
+			var nid := Cfg.next_level_id(Data.level_id)
+			_next_level_button.text = "Next: %s ▶" % Data.display_level_label(nid)
 	result_panel.visible = true
 	var pm: Node = get_pause_menu()
 	if pm and pm.has_method("set_enabled"):
 		pm.set_enabled(false)
 	print("DOOM_RESULT_PANEL %s reason=%s" % [text, reason])
+
+
+func _on_next_level() -> void:
+	var nid := Cfg.next_level_id(Data.level_id)
+	if nid <= 0:
+		_on_return_menu()
+		return
+	if get_tree():
+		get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	Cfg.set_selected_level(nid)
+	get_tree().reload_current_scene()
 
 
 func _on_return_menu() -> void:
@@ -3240,15 +4169,15 @@ func _on_return_menu() -> void:
 func _setup_pause() -> void:
 	var PauseScr: GDScript = preload("res://scripts/pause_menu.gd")
 	var pm: CanvasLayer = PauseScr.new()
-	pm.help_text = "WASD / Up-Down / touch drag: move\nShift: sprint\nClick playfield: mouse look (or Right-Click drag / Left-Right / Q E)\nLeft-Click / Space / ATK: attack\nEsc: pause (releases mouse)\nReach castle or wipe enemies"
+	pm.help_text = "WASD / Up-Down / touch drag: move\nShift: sprint\nClick playfield: mouse look (or Right-Click drag / Left-Right / Q E)\nLeft-Click / Space / ATK: melee cleave + ranged attack\nCollect glowing green Energy Orbs to heal\nEsc: pause & Sound ON/OFF\nGoal: reach the Fortress beacon or wipe all enemies"
 	pm.capture_mouse_on_resume = true
 	pm.block_open = func() -> bool: return _match_over
 	pm.resumed.connect(_clear_held_inputs)
 	pm.restart_requested.connect(_on_pause_restart)
 	pm.main_menu_requested.connect(_on_return_menu)
 	add_child(pm)
-	if pm.has_method("nudge_top_hud") and hud_label:
-		pm.nudge_top_hud(hud_label)
+	if pm.has_method("nudge_top_hud") and _hud_panel:
+		pm.nudge_top_hud(_hud_panel)
 
 
 func get_pause_menu() -> Node:
@@ -3260,6 +4189,40 @@ func _on_pause_restart() -> void:
 		get_tree().paused = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	get_tree().reload_current_scene()
+
+
+func _update_compass(u: Dictionary) -> void:
+	if _compass_label == null or _compass_goal_label == null:
+		return
+	## Facing heading (yaw=0 → N, +PI/2 → W, PI → S, -PI/2 → E).
+	var deg_cw := fposmod(-rad_to_deg(_yaw), 360.0)
+	var dirs := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+	var heading: String = dirs[int(round(deg_cw / 45.0)) % 8]
+	_compass_label.text = "Facing %s" % heading
+	var body: CharacterBody3D = u.get("body")
+	if body == null or not is_instance_valid(body):
+		return
+	var to_fort := _fortress_world_center - body.global_position
+	to_fort.y = 0.0
+	var dist_m := int(round(to_fort.length()))
+	if dist_m <= 2:
+		_compass_goal_label.text = "🏰 AT THE FORTRESS!"
+		return
+	var fwd := Vector3(-sin(_yaw), 0.0, -cos(_yaw))
+	var right := Vector3(cos(_yaw), 0.0, -sin(_yaw))
+	var nd := to_fort.normalized()
+	var df := nd.dot(fwd)
+	var dr := nd.dot(right)
+	var arrow := "▲"
+	if df >= 0.65:
+		arrow = "▲"
+	elif df <= -0.65:
+		arrow = "▼"
+	elif dr > 0.0:
+		arrow = "▶" if df < 0.25 else "↗"
+	else:
+		arrow = "◀" if df < 0.25 else "↖"
+	_compass_goal_label.text = "%s Castle %dm" % [arrow, dist_m]
 
 
 func _update_hud() -> void:
@@ -3279,7 +4242,12 @@ func _update_hud() -> void:
 		if hp <= 0 and bool(u.get("alive", false)):
 			hp = mx
 			u["hp"] = hp
-	hud_label.text = "Doom L%d  ctrl=%s  HP %d/%d  enemies=%d" % [Data.display_level_number(), kind, hp, mx, _count_enemy_alive()]
+	var form_tag := "🔥 DRAGON" if kind == "dragon" else "⚔ HERO"
+	hud_label.text = "LEVEL %d  •  %s  •  %s" % [Data.display_level_number(), Cfg.difficulty.to_upper(), form_tag]
+	if _hud_sub_label != null and is_instance_valid(_hud_sub_label):
+		_hud_sub_label.text = "HP %d/%d   •   Enemies: %d   •   Time %s" % [hp, mx, _count_enemy_alive(), _format_time(_elapsed)]
+	if not u.is_empty():
+		_update_compass(u)
 	_refresh_energy_hud()
 
 

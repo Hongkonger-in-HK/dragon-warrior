@@ -15,8 +15,17 @@ const DOOM_MENU_DISPLAY: Array[int] = [
 const DOOM_MENU_ORDER: Array[int] = [
 	6, 7, 9, 11, 13, 14, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 33, 34,
 ]
-## Active Doom map (internal id). Set from Doom Select Level before loading scene.
+## Active Doom map (internal id) and difficulty. Set from Doom Select Level before loading scene.
 static var selected_level_id: int = DEMO_LEVEL_ID
+static var difficulty: String = "normal"
+
+
+static func set_difficulty(diff: String) -> void:
+	var k := diff.strip_edges().to_lower()
+	if k not in ["easy", "normal", "hard"]:
+		k = "normal"
+	difficulty = k
+	print("DOOM_CONFIG_DIFF %s" % difficulty)
 
 
 static func set_selected_level(id: int) -> void:
@@ -25,6 +34,17 @@ static func set_selected_level(id: int) -> void:
 	else:
 		selected_level_id = DEMO_LEVEL_ID
 	print("DOOM_CONFIG_LEVEL id=%d" % selected_level_id)
+
+
+static func next_level_id(cur_id: int) -> int:
+	var idx := DOOM_MENU_ORDER.find(cur_id)
+	if idx >= 0 and idx + 1 < DOOM_MENU_ORDER.size():
+		return int(DOOM_MENU_ORDER[idx + 1])
+	return 0
+
+
+static func has_next_level(cur_id: int) -> bool:
+	return next_level_id(cur_id) > 0
 
 
 static func set_selected_level_by_display(display_num: int) -> void:
@@ -61,19 +81,27 @@ const BOB_FREQ := 10.5
 const BOB_AMP_Y := 0.055
 const BOB_AMP_X := 0.025
 const STRAFE_ROLL_DEG := 1.4
-const SHOOT_CD := 0.35
+const SHOOT_CD := 0.34
 const SHOOT_RANGE := 32.0
 const SHOOT_DAMAGE := 1
+const HERO_MELEE_DAMAGE := 2
+const DRAGON_BREATH_DAMAGE := 2
+const MELEE_CLEAVE_RANGE := 3.8
+const MELEE_CLEAVE_ARC_DEG := 52.0
 const BULLET_SPEED := 42.0
-## Hitscan ease (Jacky 2026-11-06): fat hit radius + soft-lock cone (degrees half-angle).
+const PLAYER_PROJ_SPEED := 26.0
+const DRAGON_PROJ_SPEED := 21.0
+const PROJ_HIT_RADIUS := 0.85
+const PICKUP_HEAL_AMOUNT := 3
+const PICKUP_DROP_HEAL := 2
+## Hitscan / soft-lock ease: fat hit radius + soft-lock cone (degrees half-angle).
 const SHOOT_HIT_RADIUS := 1.55
-const SHOOT_AIM_HALF_DEG := 38.0
+const SHOOT_AIM_HALF_DEG := 28.0
 
 ## Corridor widen: Chebyshev dilate of path by this radius → ~3–4 cell roads.
 const ROAD_DILATE := 1
 
-## Unified energy pips (Jacky 2026-11-05): all kinds share same max/HUD slots.
-## Was asymmetric hero-looking 10 vs others-looking 1 when UI/max drifted; lock 10/10.
+## Unified energy pips (default Normal = 10; scales lightly with difficulty).
 const ENERGY_PIPS := 10
 const HP_HERO := ENERGY_PIPS
 const HP_DRAGON := ENERGY_PIPS
@@ -92,20 +120,48 @@ const AI_ATTACK_RANGE_RANGED := 26.0
 const AI_DETECT := 34.0
 
 
+static func ai_interval_mult() -> float:
+	match difficulty:
+		"easy":
+			return 1.30
+		"hard":
+			return 0.78
+		_:
+			return 1.0
+
+
+static func enemy_proj_speed() -> float:
+	match difficulty:
+		"easy":
+			return 13.0
+		"hard":
+			return 20.5
+		_:
+			return 16.5
+
+
+static func pickup_count_for_diff() -> int:
+	match difficulty:
+		"easy":
+			return 6
+		"hard":
+			return 2
+		_:
+			return 4
+
+
 static func max_hp_for(kind: String) -> int:
 	match kind:
-		"hero":
-			return HP_HERO
-		"dragon":
-			return HP_DRAGON
-		"orc":
-			return HP_ORC
-		"elf":
-			return HP_ELF
+		"hero", "dragon":
+			return 12 if difficulty == "easy" else ENERGY_PIPS
 		"knight":
-			return HP_KNIGHT
-		"dwarf":
-			return HP_DWARF
+			return ENERGY_PIPS
+		"orc", "elf", "dwarf":
+			if difficulty == "easy":
+				return 8
+			if difficulty == "hard":
+				return 12
+			return ENERGY_PIPS
 		_:
 			return ENERGY_PIPS
 
@@ -320,16 +376,17 @@ const AI_DWARF_SORTIE_RANGE := 22.0
 
 
 static func ai_interval_for(kind: String) -> float:
+	var mult := ai_interval_mult()
 	match kind:
 		"orc":
-			return AI_INTERVAL_ORC
+			return AI_INTERVAL_ORC * mult
 		"elf":
-			return AI_INTERVAL_ELF
+			return AI_INTERVAL_ELF * mult
 		"knight":
 			return AI_INTERVAL_KNIGHT
 		"dwarf":
-			return AI_INTERVAL_DWARF
+			return AI_INTERVAL_DWARF * mult
 		"dragon":
 			return AI_INTERVAL_DRAGON
 		_:
-			return AI_MOVE_INTERVAL
+			return AI_MOVE_INTERVAL * mult

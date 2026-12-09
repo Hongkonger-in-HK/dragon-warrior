@@ -150,9 +150,9 @@ func _build_ui() -> void:
 	panel.anchor_right = 0.5
 	panel.anchor_bottom = 0.5
 	panel.offset_left = -170.0
-	panel.offset_top = -170.0
+	panel.offset_top = -196.0
 	panel.offset_right = 170.0
-	panel.offset_bottom = 170.0
+	panel.offset_bottom = 196.0
 	panel.add_theme_stylebox_override("panel", _panel_style())
 	add_child(panel)
 
@@ -177,6 +177,15 @@ func _build_ui() -> void:
 	restart_button = _make_row_button("RestartButton", "Restart Level")
 	restart_button.pressed.connect(_on_restart)
 	vbox.add_child(restart_button)
+
+	var mute_btn := _make_row_button("MuteButton", "Sound: ON")
+	mute_btn.pressed.connect(func() -> void:
+		var muted := not AudioServer.is_bus_mute(0)
+		AudioServer.set_bus_mute(0, muted)
+		mute_btn.text = "Sound: OFF" if muted else "Sound: ON"
+	)
+	mute_btn.text = "Sound: OFF" if AudioServer.is_bus_mute(0) else "Sound: ON"
+	vbox.add_child(mute_btn)
 
 	help_button = _make_row_button("HelpButton", "Controls Help")
 	help_button.pressed.connect(_show_help)
