@@ -1714,7 +1714,7 @@ func _setup_ui() -> void:
 	hint_label.add_theme_color_override("font_outline_color", Color(0, 0, 0))
 	hint_label.add_theme_constant_override("outline_size", 2)
 	hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	hint_label.text = "WASD/Arrows move · Shift sprint · Click mouse-look · Left-Click/Space attack · Esc pause"
+	hint_label.text = "WASD/Arrows move | Shift sprint | Click mouse-look | Left-Click/Space attack | Esc pause"
 	layer.add_child(hint_label)
 
 	## Dynamic 4-tick FPS crosshair + center dot + hitmarker X.
@@ -1841,7 +1841,7 @@ func _setup_ui() -> void:
 	rvb.add_child(_result_stats_label)
 	_next_level_button = Button.new()
 	_next_level_button.name = "NextLevelButton"
-	_next_level_button.text = "Next Level ▶"
+	_next_level_button.text = "Next Level >"
 	_next_level_button.custom_minimum_size = Vector2(220, 44)
 	_next_level_button.add_theme_font_size_override("font_size", 21)
 	_next_level_button.pressed.connect(_on_next_level)
@@ -2120,7 +2120,7 @@ func _possess(uid: int) -> void:
 	if _dragon_aura != null and is_instance_valid(_dragon_aura):
 		_dragon_aura.visible = is_dragon
 	if touch_attack_btn != null and is_instance_valid(touch_attack_btn):
-		touch_attack_btn.text = "🔥 FIRE" if is_dragon else "⚔ ATK"
+		touch_attack_btn.text = "FIRE" if is_dragon else "ATK"
 	if is_dragon:
 		_cam_fov_target = Cfg.FOV_DRAGON
 		_cam_fov_cur = 92.0
@@ -2129,8 +2129,8 @@ func _possess(uid: int) -> void:
 			muzzle_flash.color = Color(1.0, 0.72, 0.18, 0.55)
 		if sfx:
 			sfx.play("dragon_shift", -2.5, 0.02)
-		_show_transition_banner("HERO FALLEN — YOU CONTROL THE DRAGON!", 2.8, Color(1.0, 0.85, 0.25))
-		_push_kill_feed("🔥 Dragon awakened! Breathe fire!", Color(1.0, 0.78, 0.25))
+		_show_transition_banner("HERO FALLEN - YOU CONTROL THE DRAGON!", 2.8, Color(1.0, 0.85, 0.25))
+		_push_kill_feed("Dragon awakened! Breathe fire!", Color(1.0, 0.78, 0.25))
 	else:
 		_cam_fov_target = Cfg.FOV_HERO
 		_cam_fov_cur = Cfg.FOV_HERO
@@ -2374,7 +2374,7 @@ func _setup_touch_controls() -> void:
 		touch_attack_btn = Button.new()
 		touch_attack_btn.name = "AttackBtn"
 		ui.add_child(touch_attack_btn)
-	touch_attack_btn.text = "⚔ ATK"
+	touch_attack_btn.text = "ATK"
 	touch_attack_btn.focus_mode = Control.FOCUS_NONE
 	touch_attack_btn.mouse_filter = Control.MOUSE_FILTER_STOP
 	touch_attack_btn.z_index = 30
@@ -3233,10 +3233,10 @@ func _kill_unit(uid: int, _by: int) -> void:
 		_kills_count += 1
 		if sfx:
 			sfx.play("kill_enemy", -3.5, 0.06)
-		_push_kill_feed("⚔ %s defeated! (+Energy Orb)" % kind.capitalize(), Color(1.0, 0.88, 0.38))
+		_push_kill_feed("%s defeated! (+Energy Orb)" % kind.capitalize(), Color(1.0, 0.88, 0.38))
 		_spawn_pickup(death_pos, Cfg.PICKUP_DROP_HEAL, true)
 	elif kind == "knight":
-		_push_kill_feed("🛡 Allied Knight fell!", Color(0.65, 0.78, 1.0))
+		_push_kill_feed("Allied Knight fell!", Color(0.65, 0.78, 1.0))
 	print("DOOM_KILL kind=%s uid=%d" % [kind, uid])
 	if uid == hero_uid and not _possessed_dragon:
 		## Spec: hero death → control dragon (not Game Over unless dragon is also dead).
@@ -3244,7 +3244,7 @@ func _kill_unit(uid: int, _by: int) -> void:
 		if not d.is_empty() and d["alive"]:
 			_possessed_dragon = true
 			_possess(dragon_uid)
-			hint_label.text = "Hero down — you control the Dragon! Breathe fire & reach the castle."
+			hint_label.text = "Hero down - you control the Dragon! Breathe fire & reach the castle."
 			print("DOOM_HERO_DOWN possess_dragon=1")
 		else:
 			print("DOOM_HERO_DOWN dragon_also_dead")
@@ -4134,7 +4134,7 @@ func _show_result(text: String, reason: String) -> void:
 			_:
 				_result_sub_label.text = "Both Hero and Dragon have fallen."
 	if _result_stats_label != null and is_instance_valid(_result_stats_label):
-		_result_stats_label.text = "Level %d (%s)  •  Time %s  •  Enemies Defeated: %d" % [
+		_result_stats_label.text = "Level %d (%s)  |  Time %s  |  Enemies Defeated: %d" % [
 			Data.display_level_number(), Cfg.difficulty.capitalize(), _format_time(_elapsed), _kills_count
 		]
 	if _next_level_button != null and is_instance_valid(_next_level_button):
@@ -4142,7 +4142,7 @@ func _show_result(text: String, reason: String) -> void:
 		_next_level_button.visible = has_next
 		if has_next:
 			var nid := Cfg.next_level_id(Data.level_id)
-			_next_level_button.text = "Next: %s ▶" % Data.display_level_label(nid)
+			_next_level_button.text = "Next: %s >" % Data.display_level_label(nid)
 	result_panel.visible = true
 	var pm: Node = get_pause_menu()
 	if pm and pm.has_method("set_enabled"):
@@ -4197,7 +4197,7 @@ func _on_pause_restart() -> void:
 func _update_compass(u: Dictionary) -> void:
 	if _compass_label == null or _compass_goal_label == null:
 		return
-	## Facing heading (yaw=0 → N, +PI/2 → W, PI → S, -PI/2 → E).
+	## Facing heading (yaw=0 -> N, +PI/2 -> W, PI -> S, -PI/2 -> E).
 	var deg_cw := fposmod(-rad_to_deg(_yaw), 360.0)
 	var dirs := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 	var heading: String = dirs[int(round(deg_cw / 45.0)) % 8]
@@ -4209,22 +4209,22 @@ func _update_compass(u: Dictionary) -> void:
 	to_fort.y = 0.0
 	var dist_m := int(round(to_fort.length()))
 	if dist_m <= 2:
-		_compass_goal_label.text = "🏰 AT THE FORTRESS!"
+		_compass_goal_label.text = "AT THE FORTRESS!"
 		return
 	var fwd := Vector3(-sin(_yaw), 0.0, -cos(_yaw))
 	var right := Vector3(cos(_yaw), 0.0, -sin(_yaw))
 	var nd := to_fort.normalized()
 	var df := nd.dot(fwd)
 	var dr := nd.dot(right)
-	var arrow := "▲"
+	var arrow := "[FWD]"
 	if df >= 0.65:
-		arrow = "▲"
+		arrow = "[FWD]"
 	elif df <= -0.65:
-		arrow = "▼"
+		arrow = "[BACK]"
 	elif dr > 0.0:
-		arrow = "▶" if df < 0.25 else "↗"
+		arrow = "[RIGHT]" if df < 0.25 else "[F-R]"
 	else:
-		arrow = "◀" if df < 0.25 else "↖"
+		arrow = "[LEFT]" if df < 0.25 else "[F-L]"
 	_compass_goal_label.text = "%s Castle %dm" % [arrow, dist_m]
 
 
@@ -4245,17 +4245,17 @@ func _update_hud() -> void:
 		if hp <= 0 and bool(u.get("alive", false)):
 			hp = mx
 			u["hp"] = hp
-	var form_tag := "🔥 DRAGON" if kind == "dragon" else "⚔ HERO"
-	hud_label.text = "LEVEL %d  •  %s  •  %s" % [Data.display_level_number(), Cfg.difficulty.to_upper(), form_tag]
+	var form_tag := "DRAGON" if kind == "dragon" else "HERO"
+	hud_label.text = "LEVEL %d  |  %s  |  %s" % [Data.display_level_number(), Cfg.difficulty.to_upper(), form_tag]
 	if _hud_sub_label != null and is_instance_valid(_hud_sub_label):
-		_hud_sub_label.text = "HP %d/%d   •   Enemies: %d   •   Time %s" % [hp, mx, _count_enemy_alive(), _format_time(_elapsed)]
+		_hud_sub_label.text = "HP %d/%d   |   Enemies: %d   |   Time %s" % [hp, mx, _count_enemy_alive(), _format_time(_elapsed)]
 	if not u.is_empty():
 		_update_compass(u)
 	_refresh_energy_hud()
 
 
 
-## --- Doom Energy pip HUD (統一格數＝max_hp；切控必重建) ---
+## --- Doom Energy pip HUD (unified pip count = max_hp; rebuilt on possess) ---
 func _setup_energy_hud() -> void:
 	var ui: CanvasLayer = get_node_or_null("UI") as CanvasLayer
 	if ui == null:
@@ -4374,7 +4374,7 @@ func _refresh_energy_hud() -> void:
 		return
 	_energy_sig = sig
 	var ctrl_kind := get_control_kind()
-	energy_title.text = "Energy  ·  Doom L%d  ctrl=%s  (格=max)" % [Data.display_level_number(), ctrl_kind]
+	energy_title.text = "Energy  |  Doom L%d  ctrl=%s  (pips=max)" % [Data.display_level_number(), ctrl_kind]
 	while energy_row.get_child_count() > 0:
 		energy_row.get_child(0).free()
 	for u in listed:

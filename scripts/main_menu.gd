@@ -11,6 +11,9 @@ const UI_BTN_DEATHMATCH := "res://assets/2d/ui_btn_deathmatch.png"
 const UI_BTN_DEATHMATCH_PRESSED := "res://assets/2d/ui_btn_deathmatch_pressed.png"
 const UI_BTN_DOOM := "res://assets/2d/ui_btn_doom.png"
 const UI_BTN_DOOM_PRESSED := "res://assets/2d/ui_btn_doom_pressed.png"
+const RPG_ICON_MAZE := "res://assets/2d/rpg_icon_maze.png"
+const RPG_ICON_DM := "res://assets/2d/rpg_icon_dm.png"
+const RPG_ICON_DOOM := "res://assets/2d/rpg_icon_doom.png"
 const COVER_MAZE_LABEL := "Maze"
 const COVER_DEATHMATCH_LABEL := "Deathmatch"
 const COVER_DOOM_LABEL := "Doom 3D"
@@ -245,21 +248,28 @@ func _build_cover_atmosphere() -> void:
 	_add_rpg_outer_frame(cover_panel)
 
 
+func _make_cover_card_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var sb := _make_rpg_style(bg, border, 3, 10, 14, 10)
+	sb.content_margin_top = 26
+	sb.content_margin_bottom = 10
+	return sb
+
+
 func _build_cover_rpg_cards() -> void:
 	## Keep TextureButton textures bound for smoke compatibility, overlaid with Classic RPG plaques.
 	var specs := [
 		{
-			"btn": start_button, "key": "maze", "icon": "🧭",
+			"btn": start_button, "key": "maze", "icon_path": RPG_ICON_MAZE,
 			"title": "MAZE", "sub": "30 Top-Down Fog Mazes",
 			"accent": COL_EMERALD, "tex": UI_BTN_MAZE, "tex_p": UI_BTN_MAZE_PRESSED,
 		},
 		{
-			"btn": deathmatch_button, "key": "dm", "icon": "⚔",
+			"btn": deathmatch_button, "key": "dm", "icon_path": RPG_ICON_DM,
 			"title": "DEATHMATCH", "sub": "20 Arena Battles",
 			"accent": COL_GOLD_BRIGHT, "tex": UI_BTN_DEATHMATCH, "tex_p": UI_BTN_DEATHMATCH_PRESSED,
 		},
 		{
-			"btn": doom_button, "key": "doom", "icon": "🔥",
+			"btn": doom_button, "key": "doom", "icon_path": RPG_ICON_DOOM,
 			"title": "DOOM 3D", "sub": "20 First-Person Stages",
 			"accent": COL_AMBER, "tex": UI_BTN_DOOM, "tex_p": UI_BTN_DOOM_PRESSED,
 		},
@@ -279,6 +289,7 @@ func _build_cover_rpg_cards() -> void:
 			btn.texture_pressed = t_p if t_p else t_n
 			btn.texture_hover = t_n
 		btn.self_modulate = Color(1, 1, 1, 0.0)
+		btn.clip_contents = false
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		for ch in btn.get_children():
@@ -288,28 +299,53 @@ func _build_cover_rpg_cards() -> void:
 		card.name = "RpgCard"
 		card.set_anchors_preset(Control.PRESET_FULL_RECT)
 		card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		card.add_theme_stylebox_override("panel", _make_rpg_style(COL_NAVY_DARK, COL_GOLD, 3, 12, 14, 10))
+		card.add_theme_stylebox_override("panel", _make_cover_card_style(COL_NAVY_DARK, COL_GOLD))
 		btn.add_child(card)
 
-		## Subtle colored accent bar along the top edge of the plaque
-		var top_bar := ColorRect.new()
-		top_bar.anchor_right = 1.0
-		top_bar.offset_left = 10.0
-		top_bar.offset_right = -10.0
-		top_bar.offset_top = 3.0
-		top_bar.offset_bottom = 7.0
-		top_bar.color = sp["accent"]
-		top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		btn.add_child(top_bar)
+		## Classic RPG inner gold hairline border inset inside the plaque
+		var inner_frame := Panel.new()
+		inner_frame.name = "InnerGoldFrame"
+		inner_frame.set_anchors_preset(Control.PRESET_FULL_RECT)
+		inner_frame.offset_left = 6.0
+		inner_frame.offset_top = 6.0
+		inner_frame.offset_right = -6.0
+		inner_frame.offset_bottom = -6.0
+		inner_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var inner_sb := StyleBoxFlat.new()
+		inner_sb.bg_color = Color(0, 0, 0, 0)
+		inner_sb.border_color = Color(COL_GOLD_BRIGHT.r, COL_GOLD_BRIGHT.g, COL_GOLD_BRIGHT.b, 0.55)
+		inner_sb.set_border_width_all(1)
+		inner_sb.set_corner_radius_all(6)
+		inner_frame.add_theme_stylebox_override("panel", inner_sb)
+		btn.add_child(inner_frame)
+
+		## Sculpted golden RPG crest medallion straddling the top border
+		var icon_tex := Maze2DTex.load_texture(str(sp["icon_path"]))
+		if icon_tex:
+			var crest := TextureRect.new()
+			crest.name = "CrestIcon"
+			crest.texture = icon_tex
+			crest.anchor_left = 0.5
+			crest.anchor_right = 0.5
+			crest.anchor_top = 0.0
+			crest.anchor_bottom = 0.0
+			crest.offset_left = -31.0
+			crest.offset_right = 31.0
+			crest.offset_top = -34.0
+			crest.offset_bottom = 28.0
+			crest.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			crest.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			crest.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			btn.add_child(crest)
 
 		var vb := VBoxContainer.new()
 		vb.alignment = BoxContainer.ALIGNMENT_CENTER
-		vb.add_theme_constant_override("separation", 3)
+		vb.add_theme_constant_override("separation", 2)
 		vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		card.add_child(vb)
 
 		var title_row := Label.new()
-		title_row.text = "%s  %s" % [str(sp["icon"]), str(sp["title"])]
+		title_row.text = str(sp["title"])
 		title_row.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		title_row.add_theme_font_size_override("font_size", 24)
 		title_row.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
@@ -342,11 +378,11 @@ func _refresh_cover_progress() -> void:
 	var dm_cl := Prog.count_cleared("dm", Cfg.DM_MENU_ORDER)
 	var doom_cl := Prog.count_cleared("doom", DoomCfg.DOOM_MENU_ORDER)
 	if _cover_cards.has("maze"):
-		(_cover_cards["maze"]["prog"] as Label).text = "★ %d / %d Cleared" % [m_cl, Maze2DData.MENU_ORDER.size()]
+		(_cover_cards["maze"]["prog"] as Label).text = "%d / %d Cleared" % [m_cl, Maze2DData.MENU_ORDER.size()]
 	if _cover_cards.has("dm"):
-		(_cover_cards["dm"]["prog"] as Label).text = "★ %d / %d Cleared" % [dm_cl, Cfg.DM_MENU_ORDER.size()]
+		(_cover_cards["dm"]["prog"] as Label).text = "%d / %d Cleared" % [dm_cl, Cfg.DM_MENU_ORDER.size()]
 	if _cover_cards.has("doom"):
-		(_cover_cards["doom"]["prog"] as Label).text = "★ %d / %d Cleared" % [doom_cl, DoomCfg.DOOM_MENU_ORDER.size()]
+		(_cover_cards["doom"]["prog"] as Label).text = "%d / %d Cleared" % [doom_cl, DoomCfg.DOOM_MENU_ORDER.size()]
 	_refresh_continue_button()
 
 
@@ -359,18 +395,18 @@ func _layout_cover_buttons() -> void:
 	if vp.x <= 1.0:
 		vp = Vector2(1280, 720)
 	var bw := 320.0
-	var bh := 108.0
+	var bh := 116.0
 	var gap := 24.0
 	var total := bw * 3.0 + gap * 2.0
 	var max_w: float = maxf(vp.x * 0.90, 340.0)
 	if total > max_w:
 		var sc: float = max_w / total
 		bw *= sc
-		bh = clampf(bh * sc, 78.0, 108.0)
+		bh = clampf(bh * sc, 86.0, 116.0)
 		gap *= sc
 		total = bw * 3.0 + gap * 2.0
 	var x0 := -total * 0.5
-	var bottom_margin := 34.0
+	var bottom_margin := 26.0
 	var top := -(bh + bottom_margin)
 	for i in range(3):
 		var b: TextureButton = btns[i]
@@ -450,7 +486,7 @@ func _setup_utility_bar() -> void:
 
 func _refresh_sound_caption() -> void:
 	if _sound_btn:
-		_sound_btn.text = "🔇 Sound: OFF" if AudioServer.is_bus_mute(0) else "🔊 Sound: ON"
+		_sound_btn.text = "Sound: OFF" if AudioServer.is_bus_mute(0) else "Sound: ON"
 
 
 func _on_toggle_sound() -> void:
@@ -468,7 +504,7 @@ func _refresh_continue_button() -> void:
 	var m := str(last.get("mode", ""))
 	var lid := int(last.get("level_id", 1))
 	var tag := "Doom 3D" if m == "doom" else ("Deathmatch" if m == "dm" else "Maze")
-	_continue_btn.text = "▶ Continue: %s %s" % [tag, Maze2DData.display_level_label(lid)]
+	_continue_btn.text = "Continue: %s %s" % [tag, Maze2DData.display_level_label(lid)]
 	_continue_btn.visible = true
 
 
@@ -527,13 +563,29 @@ func _setup_rpg_level_page(panel: Control, page_key: String) -> void:
 	header.add_theme_stylebox_override("panel", _make_rpg_style(COL_NAVY_DARK, COL_GOLD, 2, 10, 14, 6))
 	panel.add_child(header)
 
+	var header_icon := TextureRect.new()
+	header_icon.name = "HeaderIcon"
+	header_icon.anchor_left = 0.0
+	header_icon.anchor_right = 0.0
+	header_icon.anchor_top = 0.0
+	header_icon.anchor_bottom = 0.0
+	header_icon.offset_left = 158.0
+	header_icon.offset_right = 190.0
+	header_icon.offset_top = 24.0
+	header_icon.offset_bottom = 56.0
+	header_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	header_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	header_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header_icon.texture = Maze2DTex.load_texture(RPG_ICON_MAZE if page_key == "maze" else RPG_ICON_DM)
+	panel.add_child(header_icon)
+
 	var title: Label = panel.get_node_or_null("TitleLabel") as Label
 	if title:
 		title.anchor_left = 0.0
 		title.anchor_right = 1.0
 		title.anchor_top = 0.0
 		title.anchor_bottom = 0.0
-		title.offset_left = 164.0
+		title.offset_left = 200.0
 		title.offset_right = -310.0
 		title.offset_top = 18.0
 		title.offset_bottom = 62.0
@@ -552,7 +604,7 @@ func _setup_rpg_level_page(panel: Control, page_key: String) -> void:
 	## Back Button inside Header Left
 	var bk: Button = back_button if page_key == "maze" else dm_back_button
 	if bk:
-		bk.text = "← Back"
+		bk.text = "< Back"
 		bk.anchor_left = 0.0
 		bk.anchor_right = 0.0
 		bk.anchor_top = 0.0
@@ -678,12 +730,33 @@ func _setup_rpg_level_page(panel: Control, page_key: String) -> void:
 	map_tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	map_frame.add_child(map_tex)
 
-	var legend_lbl := Label.new()
-	legend_lbl.text = "🟩 Path   🟧 Fortress   🟡 Spawn   🟣 Landmarks"
-	legend_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	legend_lbl.add_theme_font_size_override("font_size", 12)
-	legend_lbl.add_theme_color_override("font_color", Color(0.82, 0.86, 0.92))
-	rvb.add_child(legend_lbl)
+	## Crisp ColorRect Swatch Legend (no Unicode emoji)
+	var legend_row := HBoxContainer.new()
+	legend_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	legend_row.add_theme_constant_override("separation", 12)
+	rvb.add_child(legend_row)
+	var legend_items := [
+		{"col": Color("8be07b"), "txt": "Path"},
+		{"col": Color("e89228"), "txt": "Fortress"},
+		{"col": Color(1.0, 0.92, 0.2), "txt": "Spawn"},
+		{"col": Color(0.85, 0.35, 0.95), "txt": "Landmarks"},
+	]
+	for item in legend_items:
+		var pair := HBoxContainer.new()
+		pair.add_theme_constant_override("separation", 4)
+		pair.alignment = BoxContainer.ALIGNMENT_CENTER
+		var sw_wrap := CenterContainer.new()
+		var sw := ColorRect.new()
+		sw.custom_minimum_size = Vector2(10, 10)
+		sw.color = item["col"]
+		sw_wrap.add_child(sw)
+		pair.add_child(sw_wrap)
+		var lb := Label.new()
+		lb.text = str(item["txt"])
+		lb.add_theme_font_size_override("font_size", 12)
+		lb.add_theme_color_override("font_color", Color(0.84, 0.88, 0.94))
+		pair.add_child(lb)
+		legend_row.add_child(pair)
 
 	## Difficulty Row (re-parent existing Easy/Normal/Hard buttons on DM/Doom card!)
 	var diff_desc := Label.new()
@@ -718,7 +791,7 @@ func _setup_rpg_level_page(panel: Control, page_key: String) -> void:
 	## Prominent Golden PLAY LEVEL Button
 	var play_btn := Button.new()
 	play_btn.name = "PlayLevelButton"
-	play_btn.text = "▶  PLAY LEVEL"
+	play_btn.text = "PLAY LEVEL"
 	play_btn.custom_minimum_size = Vector2(260, 52)
 	play_btn.add_theme_font_size_override("font_size", 22)
 	play_btn.focus_mode = Control.FOCUS_NONE
@@ -733,6 +806,7 @@ func _setup_rpg_level_page(panel: Control, page_key: String) -> void:
 	rvb.add_child(play_center)
 
 	var bundle := {
+		"header_icon": header_icon,
 		"prog_lbl": prog_lbl,
 		"pv_title": pv_title,
 		"pv_status": pv_status,
@@ -865,7 +939,8 @@ func _refresh_tile_visual(btn: Button, selected: bool) -> void:
 	var disp := int(btn.get_meta("display_num", 1))
 	var mkey := str(btn.get_meta("mode_key", "maze"))
 	var cleared := Prog.is_cleared(mkey, lid)
-	btn.text = "%02d\n★" % disp if cleared else "%02d" % disp
+	btn.text = "%02d\nCLEAR" % disp if cleared else "%02d" % disp
+	btn.add_theme_font_size_override("font_size", 15 if cleared else 18)
 	var accent := COL_EMERALD if mkey == "maze" else (COL_AMBER if mkey == "doom" else COL_CRIMSON)
 	if selected:
 		_style_rpg_button(btn, Color(0.16, 0.30, 0.52, 0.98), Color(0.20, 0.36, 0.60, 1.0), COL_GOLD_BRIGHT, COL_GOLD_BRIGHT, 10, 3)
@@ -907,11 +982,11 @@ func _select_maze_level(level_id: int) -> void:
 	var disp := Maze2DData.display_level_number(level_id)
 	var cleared := Prog.is_cleared("maze", level_id)
 	if not _maze_ui.is_empty():
-		(_maze_ui["prog_lbl"] as Label).text = "★ Cleared %d / %d" % [Prog.count_cleared("maze", Maze2DData.MENU_ORDER), Maze2DData.MENU_ORDER.size()]
+		(_maze_ui["prog_lbl"] as Label).text = "Cleared %d / %d" % [Prog.count_cleared("maze", Maze2DData.MENU_ORDER), Maze2DData.MENU_ORDER.size()]
 		(_maze_ui["pv_title"] as Label).text = "LEVEL %02d" % disp
-		(_maze_ui["pv_status"] as Label).text = "%s  •  Fortress Gate: %s" % ["★ Cleared" if cleared else "Unexplored", str(prev["gate"])]
+		(_maze_ui["pv_status"] as Label).text = "%s  |  Fortress Gate: %s" % ["Cleared" if cleared else "Unexplored", str(prev["gate"])]
 		(_maze_ui["map_tex"] as TextureRect).texture = prev["tex"]
-		(_maze_ui["play_btn"] as Button).text = "▶  PLAY LEVEL %02d" % disp
+		(_maze_ui["play_btn"] as Button).text = "PLAY LEVEL %02d" % disp
 
 
 func _dm_level_scroll() -> ScrollContainer:
@@ -963,12 +1038,12 @@ func _select_dm_level(level_id: int) -> void:
 	var best_t := Prog.get_best_time(_select_mode, level_id)
 	var order := DoomCfg.DOOM_MENU_ORDER if _select_mode == "doom" else Cfg.DM_MENU_ORDER
 	if not _dm_ui.is_empty():
-		(_dm_ui["prog_lbl"] as Label).text = "★ Cleared %d / %d" % [Prog.count_cleared(_select_mode, order), order.size()]
+		(_dm_ui["prog_lbl"] as Label).text = "Cleared %d / %d" % [Prog.count_cleared(_select_mode, order), order.size()]
 		(_dm_ui["pv_title"] as Label).text = "LEVEL %02d" % disp
 		var best_str := "Best: %s" % Prog.format_time(best_t) if cleared else "Not yet cleared"
-		(_dm_ui["pv_status"] as Label).text = "%s  •  Gate: %s" % [best_str, str(prev["gate"])]
+		(_dm_ui["pv_status"] as Label).text = "%s  |  Gate: %s" % [best_str, str(prev["gate"])]
 		(_dm_ui["map_tex"] as TextureRect).texture = prev["tex"]
-		(_dm_ui["play_btn"] as Button).text = "▶  PLAY LEVEL %02d" % disp
+		(_dm_ui["play_btn"] as Button).text = "PLAY LEVEL %02d" % disp
 
 
 func _refresh_dm_diff_buttons() -> void:
@@ -983,7 +1058,7 @@ func _refresh_dm_diff_buttons() -> void:
 			continue
 		var on: bool = (key == _dm_diff_selected)
 		var accent: Color = specs[key]["col"]
-		b.text = key.capitalize() + (" ✓" if on else "")
+		b.text = ("[%s]" % key.capitalize()) if on else key.capitalize()
 		if on:
 			_style_rpg_button(b, Color(accent.r * 0.35, accent.g * 0.35, accent.b * 0.35, 0.98), Color(accent.r * 0.45, accent.g * 0.45, accent.b * 0.45, 1.0), accent, COL_GOLD_BRIGHT, 16, 3)
 		else:
@@ -998,8 +1073,12 @@ func _apply_select_panel_mode() -> void:
 	var title: Label = dm_panel.get_node_or_null("TitleLabel") as Label
 	var doom_mode := (_select_mode == "doom")
 	if title:
-		title.text = "🔥 DOOM 3D — SELECT LEVEL" if doom_mode else "⚔ DEATHMATCH — SELECT LEVEL"
+		title.text = "DOOM 3D - SELECT LEVEL" if doom_mode else "DEATHMATCH - SELECT LEVEL"
 		title.add_theme_color_override("font_color", COL_AMBER if doom_mode else COL_GOLD_BRIGHT)
+	if not _dm_ui.is_empty() and _dm_ui.has("header_icon"):
+		var hic := _dm_ui["header_icon"] as TextureRect
+		if hic:
+			hic.texture = Maze2DTex.load_texture(RPG_ICON_DOOM if doom_mode else RPG_ICON_DM)
 	_select_dm_level(_selected_dm_id)
 	_refresh_dm_diff_buttons()
 
@@ -1029,7 +1108,7 @@ func _show_level_select() -> void:
 		dm_panel.visible = false
 	var title: Label = level_panel.get_node_or_null("TitleLabel") as Label
 	if title:
-		title.text = "🧭 MAZE — SELECT LEVEL"
+		title.text = "MAZE - SELECT LEVEL"
 		title.add_theme_color_override("font_color", COL_EMERALD)
 	level_scroll.scroll_vertical = 0
 	_select_maze_level(_selected_maze_id)
@@ -1208,10 +1287,9 @@ func _on_cover_btn_hover(btn: TextureButton, entered: bool) -> void:
 	_tween_cover_scale(btn, 1.045 if entered else 1.0)
 	var card := btn.get_node_or_null("RpgCard") as PanelContainer
 	if card:
-		card.add_theme_stylebox_override("panel", _make_rpg_style(
+		card.add_theme_stylebox_override("panel", _make_cover_card_style(
 			COL_NAVY_HOVER if entered else COL_NAVY_DARK,
-			COL_GOLD_BRIGHT if entered else COL_GOLD,
-			3, 12, 14, 10
+			COL_GOLD_BRIGHT if entered else COL_GOLD
 		))
 
 
@@ -1243,7 +1321,7 @@ func _is_fullscreen_now() -> bool:
 func _refresh_fullscreen_caption() -> void:
 	var b: Button = get_node_or_null("FullscreenButton") as Button
 	if b:
-		b.text = "⛶ Windowed" if _is_fullscreen_now() else "⛶ Fullscreen"
+		b.text = "Windowed" if _is_fullscreen_now() else "Fullscreen"
 
 
 func _on_toggle_fullscreen() -> void:
