@@ -837,7 +837,7 @@ func _get_map_preview(level_id: int) -> Dictionary:
 		for px in range(scale_px):
 			img.set_pixel(sc * scale_px + px, sr * scale_px + py, Color(1.0, 0.92, 0.2))
 	var tex := ImageTexture.create_from_image(img)
-	var gate_word := {"N": "North", "S": "South", "E": "East", "W": "West"}.get(gate_dir, "South")
+	var gate_word: String = str({"N": "North", "S": "South", "E": "East", "W": "West"}.get(gate_dir, "South"))
 	var out := {"tex": tex, "gate": gate_word}
 	_map_preview_cache[level_id] = out
 	return out
