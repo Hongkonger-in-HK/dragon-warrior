@@ -1781,6 +1781,9 @@ func _end_match(text: String, reason: String) -> void:
 		return
 	_match_over = true
 	_result_text = text
+	if text == "You Win":
+		var Prog = preload("res://scripts/game_progress.gd")
+		Prog.record_clear("dm", Data.level_id, _elapsed)
 	result_label.text = text
 	result_panel.visible = true
 	var pm: Node = get_pause_menu()

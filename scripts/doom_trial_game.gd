@@ -4101,6 +4101,9 @@ func _end_match(text: String, reason: String) -> void:
 		return
 	_match_over = true
 	_clear_held_inputs()
+	if text == "You Win":
+		var Prog = preload("res://scripts/game_progress.gd")
+		Prog.record_clear("doom", Data.level_id, _elapsed)
 	if sfx:
 		if text == "You Win":
 			sfx.play("victory", -3.0, 0.0)

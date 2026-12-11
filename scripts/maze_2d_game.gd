@@ -1457,6 +1457,8 @@ func _trigger_win() -> void:
 	_update_fog_visual()
 	_update_minimap()
 	_sync_landmark_visibility()
+	var Prog = preload("res://scripts/game_progress.gd")
+	Prog.record_clear("maze", Data.level_id)
 	print("MAZE2D_WIN at (%d,%d)" % [dragon_row, dragon_col])
 
 
