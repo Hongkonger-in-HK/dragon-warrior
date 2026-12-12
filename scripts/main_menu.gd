@@ -1,10 +1,14 @@
 extends Control
-## Dragon Warrior — Classic 16-Bit RPG Front Page & Split-View Level Selection.
+## Dragon Warrior - Classic 16-Bit RPG Front Page & Kingdom Quest Trail Level Selection.
 ## Cover art: res://assets/2d/cover_classic_rpg.png (Royal Navy, Burnished Gold & Emerald theme).
 ## Modes: Maze (30 levels) | Deathmatch (20 levels) | Doom 3D (20 levels).
 
 const COVER_PATH := "res://assets/2d/cover_classic_rpg.png"
 const COVER_FALLBACK := "res://assets/2d/cover_dragon_warrior.png"
+const QUEST_BG_PATH := "res://assets/2d/quest_trail_bg.png"
+const QUEST_NODE_TEX := "res://assets/2d/quest_node_medallion.png"
+const QUEST_NODE_SEL_TEX := "res://assets/2d/quest_node_selected.png"
+const QUEST_STAR_TEX := "res://assets/2d/quest_star.png"
 const UI_BTN_MAZE := "res://assets/2d/ui_btn_maze.png"
 const UI_BTN_MAZE_PRESSED := "res://assets/2d/ui_btn_maze_pressed.png"
 const UI_BTN_DEATHMATCH := "res://assets/2d/ui_btn_deathmatch.png"
@@ -24,6 +28,7 @@ const Cfg = preload("res://scripts/deathmatch_config.gd")
 const DoomCfg = preload("res://scripts/doom_trial_config.gd")
 const Prog = preload("res://scripts/game_progress.gd")
 const AmbientScr = preload("res://scripts/menu_ambient.gd")
+const QuestTrailScr = preload("res://scripts/quest_trail_view.gd")
 
 ## Classic RPG Color Palette (Royal Navy, Burnished Gold, Sunlit Emerald)
 const COL_NAVY_DARK := Color(0.055, 0.115, 0.235, 0.94)
@@ -37,6 +42,41 @@ const COL_IVORY := Color(0.95, 0.94, 0.88, 1.0)
 const COL_EMERALD := Color(0.24, 0.82, 0.50, 1.0)
 const COL_CRIMSON := Color(0.88, 0.30, 0.26, 1.0)
 const COL_AMBER := Color(1.0, 0.58, 0.16, 1.0)
+
+## Winding Kingdom Quest Trail normalized node coordinates (10 stages per chapter)
+const TRAIL_POINTS: Array[Vector2] = [
+	Vector2(0.08, 0.76),
+	Vector2(0.16, 0.52),
+	Vector2(0.24, 0.73),
+	Vector2(0.34, 0.48),
+	Vector2(0.43, 0.69),
+	Vector2(0.53, 0.56),
+	Vector2(0.62, 0.36),
+	Vector2(0.66, 0.65),
+	Vector2(0.75, 0.77),
+	Vector2(0.82, 0.48),
+]
+
+## Spoiler-free Classic RPG stage names (display numbers 1..30)
+const STAGE_NAMES: Array[String] = [
+	"Sunlit Hedge Gate", "Emerald Crossing", "Whispering Hedges", "Meadow Labyrinth", "Old Oak Hollow",
+	"Brookside Trail", "Mossy Archway", "Ranger's Watch", "Briarstone Pass", "Stone Bridge Outpost",
+	"Mist-Bound Causeway", "Silver River Bend", "Sunken Courtyard", "Fogbound Cloister", "Sentinel's Grove",
+	"Twilight Hedgerow", "Ironwood Maze", "Watchtower Ruins", "Shadowed Ravine", "Outer Bastion Gate",
+	"Highland Approach", "Knight's Gauntlet", "Stormwall Courtyard", "Cragspire Pass", "Royal Garden Vault",
+	"Griffin Ramparts", "Sovereign's Keep", "Citadel Labyrinth", "Dragon's Spire", "Throne of the Fortress",
+]
+
+const MAZE_REGIONS: Array = [
+	{"label": "I. Sunlit Meadows (01-10)", "start": 0, "count": 10, "tint": Color(1.0, 1.0, 1.0, 1.0)},
+	{"label": "II. Misty Riverlands (11-20)", "start": 10, "count": 10, "tint": Color(0.96, 0.87, 0.78, 1.0)},
+	{"label": "III. Castle Highlands (21-30)", "start": 20, "count": 10, "tint": Color(0.80, 0.86, 1.0, 1.0)},
+]
+
+const DM_REGIONS: Array = [
+	{"label": "I. Outer Realm (01-10)", "start": 0, "count": 10, "tint": Color(1.0, 1.0, 1.0, 1.0)},
+	{"label": "II. Inner Keep (11-20)", "start": 10, "count": 10, "tint": Color(0.88, 0.86, 0.98, 1.0)},
+]
 
 const LEVEL_SCENES: Array[String] = [
 	"res://scenes/maze_2d/maze_2d.tscn", "res://scenes/maze_2d/maze_2d.tscn",
@@ -85,6 +125,8 @@ var _dm_diff_selected: String = "normal"
 var _select_mode: String = "dm"
 var _selected_maze_id: int = 1
 var _selected_dm_id: int = 6
+var _maze_chapter: int = 0
+var _dm_chapter: int = 0
 
 var _touch_scroll_active := false
 var _touch_dragging := false
@@ -96,11 +138,13 @@ var _mouse_start_y := 0.0
 var _mouse_start_scroll := 0
 
 var _cover_cards: Dictionary = {}
-var _map_preview_cache: Dictionary = {}
 var _maze_ui: Dictionary = {}
 var _dm_ui: Dictionary = {}
 var _continue_btn: Button = null
 var _sound_btn: Button = null
+var _tex_node: Texture2D = null
+var _tex_node_sel: Texture2D = null
+var _tex_star: Texture2D = null
 
 
 func _ready() -> void:
@@ -527,30 +571,87 @@ func _on_continue_last() -> void:
 		_load_level(lid)
 
 
-## --- Classic RPG Split-View Level Select Page Builder ---
+## --- Option A: Kingdom Quest Trail Level Selection (Spoiler-Free!) ---
+func _stage_title_for(display_num: int) -> String:
+	var idx: int = clampi(display_num - 1, 0, STAGE_NAMES.size() - 1)
+	return STAGE_NAMES[idx]
+
+
+func _ensure_quest_textures() -> void:
+	if _tex_node == null:
+		_tex_node = Maze2DTex.load_texture(QUEST_NODE_TEX)
+	if _tex_node_sel == null:
+		_tex_node_sel = Maze2DTex.load_texture(QUEST_NODE_SEL_TEX)
+	if _tex_star == null:
+		_tex_star = Maze2DTex.load_texture(QUEST_STAR_TEX)
+
+
 func _setup_rpg_level_page(panel: Control, page_key: String) -> void:
-	## Transform LevelSelectPanel / DeathmatchSelectPanel into a cohesive Classic RPG split-view page.
+	_ensure_quest_textures()
 	var bg: ColorRect = panel.get_node_or_null("Background") as ColorRect
 	if bg:
-		bg.color = Color(0.04, 0.085, 0.18, 1.0)
-	## Soft darkened cover illustration backdrop for continuity with the Front Page.
-	if panel.get_node_or_null("BackdropArt") == null:
-		var tex := Maze2DTex.load_texture(COVER_PATH)
-		if tex:
-			var art := TextureRect.new()
-			art.name = "BackdropArt"
-			art.set_anchors_preset(Control.PRESET_FULL_RECT)
-			art.texture = tex
-			art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-			art.modulate = Color(0.18, 0.25, 0.40, 0.34)
-			art.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			panel.add_child(art)
-			panel.move_child(art, 1)
+		bg.color = Color(0.05, 0.10, 0.19, 1.0)
+
+	## Full-bleed illustrated Kingdom Quest Overworld tapestry (no maze map spoilers!)
+	var art: TextureRect = panel.get_node_or_null("BackdropArt") as TextureRect
+	if art == null:
+		var tex: Texture2D = Maze2DTex.load_texture(QUEST_BG_PATH)
+		if tex == null:
+			tex = Maze2DTex.load_texture(COVER_PATH)
+		art = TextureRect.new()
+		art.name = "BackdropArt"
+		art.set_anchors_preset(Control.PRESET_FULL_RECT)
+		art.texture = tex
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel.add_child(art)
+		panel.move_child(art, 1)
+
+	## Floating golden fireflies / motes over the Kingdom landscape
+	if panel.get_node_or_null("AmbientMotes") == null:
+		var motes: Control = AmbientScr.new()
+		motes.name = "AmbientMotes"
+		panel.add_child(motes)
+		panel.move_child(motes, art.get_index() + 1)
+
+	## Hide legacy scroll container & Up/Down buttons (replaced by Kingdom Quest Trail)
+	if page_key == "maze":
+		if level_scroll:
+			level_scroll.visible = false
+		if scroll_up_button:
+			scroll_up_button.visible = false
+		if scroll_down_button:
+			scroll_down_button.visible = false
 
 	_add_rpg_outer_frame(panel)
 
-	## Header Bar (aligned cleanly with top-right Sound & Fullscreen utility buttons)
+	## Interactive Quest Trail Canvas (winding golden path + 10 medallion nodes + Hero Sword marker)
+	var trail_canvas := Control.new()
+	trail_canvas.name = "QuestTrailCanvas"
+	trail_canvas.anchor_left = 0.0
+	trail_canvas.anchor_right = 1.0
+	trail_canvas.anchor_top = 0.0
+	trail_canvas.anchor_bottom = 1.0
+	trail_canvas.offset_left = 20.0
+	trail_canvas.offset_right = -20.0
+	trail_canvas.offset_top = 112.0
+	trail_canvas.offset_bottom = -108.0
+	trail_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(trail_canvas)
+
+	var trail_view: Control = QuestTrailScr.new()
+	trail_view.name = "QuestTrailView"
+	trail_view.set_anchors_preset(Control.PRESET_FULL_RECT)
+	trail_canvas.add_child(trail_view)
+
+	var nodes_layer := Control.new()
+	nodes_layer.name = "NodesLayer"
+	nodes_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	nodes_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	trail_canvas.add_child(nodes_layer)
+
+	## Top Royal Navy & Gold Header Bar
 	var header := Panel.new()
 	header.name = "RpgHeader"
 	header.anchor_left = 0.0
@@ -558,10 +659,25 @@ func _setup_rpg_level_page(panel: Control, page_key: String) -> void:
 	header.offset_left = 20.0
 	header.offset_right = -20.0
 	header.offset_top = 14.0
-	header.offset_bottom = 66.0
+	header.offset_bottom = 68.0
 	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	header.add_theme_stylebox_override("panel", _make_rpg_style(COL_NAVY_DARK, COL_GOLD, 2, 10, 14, 6))
+	header.add_theme_stylebox_override("panel", _make_rpg_style(COL_NAVY_DARK, COL_GOLD, 3, 10, 14, 6))
 	panel.add_child(header)
+
+	var header_inner := Panel.new()
+	header_inner.set_anchors_preset(Control.PRESET_FULL_RECT)
+	header_inner.offset_left = 5.0
+	header_inner.offset_top = 5.0
+	header_inner.offset_right = -5.0
+	header_inner.offset_bottom = -5.0
+	header_inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var hi_sb := StyleBoxFlat.new()
+	hi_sb.bg_color = Color(0, 0, 0, 0)
+	hi_sb.border_color = Color(COL_GOLD_BRIGHT.r, COL_GOLD_BRIGHT.g, COL_GOLD_BRIGHT.b, 0.45)
+	hi_sb.set_border_width_all(1)
+	hi_sb.set_corner_radius_all(6)
+	header_inner.add_theme_stylebox_override("panel", hi_sb)
+	header.add_child(header_inner)
 
 	var header_icon := TextureRect.new()
 	header_icon.name = "HeaderIcon"
@@ -569,10 +685,10 @@ func _setup_rpg_level_page(panel: Control, page_key: String) -> void:
 	header_icon.anchor_right = 0.0
 	header_icon.anchor_top = 0.0
 	header_icon.anchor_bottom = 0.0
-	header_icon.offset_left = 158.0
-	header_icon.offset_right = 190.0
-	header_icon.offset_top = 24.0
-	header_icon.offset_bottom = 56.0
+	header_icon.offset_left = 152.0
+	header_icon.offset_right = 188.0
+	header_icon.offset_top = 23.0
+	header_icon.offset_bottom = 59.0
 	header_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	header_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	header_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -585,10 +701,10 @@ func _setup_rpg_level_page(panel: Control, page_key: String) -> void:
 		title.anchor_right = 1.0
 		title.anchor_top = 0.0
 		title.anchor_bottom = 0.0
-		title.offset_left = 200.0
-		title.offset_right = -310.0
+		title.offset_left = 198.0
+		title.offset_right = -475.0
 		title.offset_top = 18.0
-		title.offset_bottom = 62.0
+		title.offset_bottom = 64.0
 		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 		title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		title.add_theme_font_size_override("font_size", 24)
@@ -601,369 +717,403 @@ func _setup_rpg_level_page(panel: Control, page_key: String) -> void:
 	if hint_old:
 		hint_old.visible = false
 
+	## Cleared Star Badge tucked neatly inside Header to the left of Sound/Fullscreen buttons
+	var prog_box := HBoxContainer.new()
+	prog_box.name = "ClearedBadge"
+	prog_box.anchor_left = 1.0
+	prog_box.anchor_right = 1.0
+	prog_box.anchor_top = 0.0
+	prog_box.anchor_bottom = 0.0
+	prog_box.offset_left = -468.0
+	prog_box.offset_right = -308.0
+	prog_box.offset_top = 22.0
+	prog_box.offset_bottom = 58.0
+	prog_box.alignment = BoxContainer.ALIGNMENT_END
+	prog_box.add_theme_constant_override("separation", 6)
+	prog_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(prog_box)
+	if _tex_star:
+		var st_wrap := CenterContainer.new()
+		st_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var st_icon := TextureRect.new()
+		st_icon.texture = _tex_star
+		st_icon.custom_minimum_size = Vector2(22, 22)
+		st_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		st_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		st_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		st_wrap.add_child(st_icon)
+		prog_box.add_child(st_wrap)
+	var prog_lbl := Label.new()
+	prog_lbl.name = "ProgBadgeLabel"
+	prog_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	prog_lbl.add_theme_font_size_override("font_size", 15)
+	prog_lbl.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
+	prog_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.10))
+	prog_lbl.add_theme_constant_override("outline_size", 3)
+	prog_box.add_child(prog_lbl)
+
 	## Back Button inside Header Left
 	var bk: Button = back_button if page_key == "maze" else dm_back_button
 	if bk:
-		bk.text = "< Back"
+		bk.text = "< BACK"
 		bk.anchor_left = 0.0
 		bk.anchor_right = 0.0
 		bk.anchor_top = 0.0
 		bk.anchor_bottom = 0.0
 		bk.offset_left = 30.0
-		bk.offset_right = 144.0
-		bk.offset_top = 21.0
-		bk.offset_bottom = 59.0
-		bk.add_theme_font_size_override("font_size", 16)
+		bk.offset_right = 138.0
+		bk.offset_top = 22.0
+		bk.offset_bottom = 60.0
+		bk.add_theme_font_size_override("font_size", 15)
 		bk.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		_style_rpg_button(bk, COL_NAVY_MID, COL_NAVY_HOVER, COL_GOLD, COL_GOLD_SOFT, 8, 2)
 		panel.move_child(bk, panel.get_child_count() - 1)
 
-	## Hide old redundant Up/Down buttons (compact multi-column grid + scrollbar/drag handles it cleanly)
-	if page_key == "maze":
-		scroll_up_button.visible = false
-		scroll_down_button.visible = false
+	## Region / Chapter Tabs Strip (right below Header)
+	var reg_center := CenterContainer.new()
+	reg_center.name = "RegionTabsBar"
+	reg_center.anchor_left = 0.0
+	reg_center.anchor_right = 1.0
+	reg_center.anchor_top = 0.0
+	reg_center.anchor_bottom = 0.0
+	reg_center.offset_top = 74.0
+	reg_center.offset_bottom = 110.0
+	reg_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(reg_center)
+	var reg_hbox := HBoxContainer.new()
+	reg_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	reg_hbox.add_theme_constant_override("separation", 10)
+	reg_center.add_child(reg_hbox)
+	var regions: Array = MAZE_REGIONS if page_key == "maze" else DM_REGIONS
+	var reg_btns: Array = []
+	for r_idx in range(regions.size()):
+		var reg: Dictionary = regions[r_idx]
+		var rb := Button.new()
+		rb.name = "RegionTab_%d" % r_idx
+		rb.text = str(reg["label"])
+		rb.custom_minimum_size = Vector2(215, 32)
+		rb.add_theme_font_size_override("font_size", 13)
+		rb.focus_mode = Control.FOCUS_NONE
+		rb.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		if page_key == "maze":
+			rb.pressed.connect(_on_maze_chapter_tab.bind(r_idx))
+		else:
+			rb.pressed.connect(_on_dm_chapter_tab.bind(r_idx))
+		reg_hbox.add_child(rb)
+		reg_btns.append(rb)
 
-	## Left Frame (Grid Card Container)
-	var left_frame := Panel.new()
-	left_frame.name = "LeftGridFrame"
-	left_frame.anchor_left = 0.0
-	left_frame.anchor_right = 0.58
-	left_frame.anchor_top = 0.0
-	left_frame.anchor_bottom = 1.0
-	left_frame.offset_left = 20.0
-	left_frame.offset_right = -10.0
-	left_frame.offset_top = 78.0
-	left_frame.offset_bottom = -20.0
-	left_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	left_frame.add_theme_stylebox_override("panel", _make_rpg_style(Color(0.05, 0.10, 0.21, 0.88), COL_GOLD, 2, 12, 12, 12))
-	panel.add_child(left_frame)
+	## Bottom Royal Navy & Gold Stage Briefing Bar
+	var brief := Panel.new()
+	brief.name = "BottomBriefingBar"
+	brief.anchor_left = 0.0
+	brief.anchor_right = 1.0
+	brief.anchor_top = 1.0
+	brief.anchor_bottom = 1.0
+	brief.offset_left = 24.0
+	brief.offset_right = -24.0
+	brief.offset_top = -102.0
+	brief.offset_bottom = -16.0
+	brief.add_theme_stylebox_override("panel", _make_rpg_style(COL_NAVY_DARK, COL_GOLD, 3, 10, 0, 0))
+	panel.add_child(brief)
 
-	## Top sub-header inside Left Frame: instructions + Progress Trophy Badge
-	var sub_bar := HBoxContainer.new()
-	sub_bar.anchor_left = 0.0
-	sub_bar.anchor_right = 1.0
-	sub_bar.offset_left = 14.0
-	sub_bar.offset_right = -14.0
-	sub_bar.offset_top = 10.0
-	sub_bar.offset_bottom = 38.0
-	sub_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	left_frame.add_child(sub_bar)
-	var pick_lbl := Label.new()
-	pick_lbl.text = "Select a stage (click again or Play to launch)"
-	pick_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	pick_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	pick_lbl.add_theme_font_size_override("font_size", 13)
-	pick_lbl.add_theme_color_override("font_color", Color(0.80, 0.86, 0.94))
-	sub_bar.add_child(pick_lbl)
-	var prog_lbl := Label.new()
-	prog_lbl.name = "ProgBadgeLabel"
-	prog_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	prog_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	prog_lbl.add_theme_font_size_override("font_size", 14)
-	prog_lbl.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
-	sub_bar.add_child(prog_lbl)
+	var brief_inner := Panel.new()
+	brief_inner.set_anchors_preset(Control.PRESET_FULL_RECT)
+	brief_inner.offset_left = 5.0
+	brief_inner.offset_top = 5.0
+	brief_inner.offset_right = -5.0
+	brief_inner.offset_bottom = -5.0
+	brief_inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	brief_inner.add_theme_stylebox_override("panel", hi_sb)
+	brief.add_child(brief_inner)
 
-	## Position ScrollContainer neatly inside LeftFrame below sub-header
-	var scroll: ScrollContainer = level_scroll if page_key == "maze" else _dm_level_scroll()
-	if scroll == null and page_key == "dm":
-		scroll = ScrollContainer.new()
-		scroll.name = "DmLevelScroll"
-		panel.add_child(scroll)
-		var g := GridContainer.new()
-		g.name = "DmLevelGrid"
-		scroll.add_child(g)
-	if scroll:
-		scroll.anchor_left = 0.0
-		scroll.anchor_right = 0.58
-		scroll.anchor_top = 0.0
-		scroll.anchor_bottom = 1.0
-		scroll.offset_left = 34.0
-		scroll.offset_right = -22.0
-		scroll.offset_top = 122.0
-		scroll.offset_bottom = -34.0
-		_configure_scroll(scroll)
-		panel.move_child(scroll, panel.get_child_count() - 1)
+	var bhbox := HBoxContainer.new()
+	bhbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bhbox.offset_left = 22.0
+	bhbox.offset_right = -22.0
+	bhbox.offset_top = 10.0
+	bhbox.offset_bottom = -10.0
+	bhbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	bhbox.add_theme_constant_override("separation", 18)
+	brief.add_child(bhbox)
 
-	## Right Frame: Live Map Preview & Launch Card
-	var right_card := PanelContainer.new()
-	right_card.name = "PreviewCard"
-	right_card.anchor_left = 0.58
-	right_card.anchor_right = 1.0
-	right_card.anchor_top = 0.0
-	right_card.anchor_bottom = 1.0
-	right_card.offset_left = 10.0
-	right_card.offset_right = -20.0
-	right_card.offset_top = 78.0
-	right_card.offset_bottom = -20.0
-	right_card.add_theme_stylebox_override("panel", _make_rpg_style(COL_NAVY_DARK, COL_GOLD, 3, 12, 18, 14))
-	panel.add_child(right_card)
-
-	var rvb := VBoxContainer.new()
-	rvb.alignment = BoxContainer.ALIGNMENT_CENTER
-	rvb.add_theme_constant_override("separation", 10)
-	right_card.add_child(rvb)
+	## Left Column: Stage Title + Spoiler-Free Status ("Fog of War: Unexplored" or Best Time)
+	var info_vb := VBoxContainer.new()
+	info_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	info_vb.add_theme_constant_override("separation", 3)
+	bhbox.add_child(info_vb)
 
 	var pv_title := Label.new()
-	pv_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	pv_title.add_theme_font_size_override("font_size", 26)
+	pv_title.add_theme_font_size_override("font_size", 21)
 	pv_title.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
 	pv_title.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.10))
 	pv_title.add_theme_constant_override("outline_size", 4)
-	rvb.add_child(pv_title)
+	info_vb.add_child(pv_title)
 
 	var pv_status := Label.new()
-	pv_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	pv_status.add_theme_font_size_override("font_size", 14)
-	pv_status.add_theme_color_override("font_color", COL_GOLD_SOFT)
-	rvb.add_child(pv_status)
+	pv_status.add_theme_font_size_override("font_size", 13)
+	pv_status.add_theme_color_override("font_color", COL_IVORY)
+	info_vb.add_child(pv_status)
 
-	## Miniature Map Frame
-	var map_center := CenterContainer.new()
-	rvb.add_child(map_center)
-	var map_frame := PanelContainer.new()
-	map_frame.add_theme_stylebox_override("panel", _make_rpg_style(Color(0.03, 0.07, 0.12, 1.0), COL_GOLD, 3, 8, 6, 6))
-	map_center.add_child(map_frame)
-	var map_tex := TextureRect.new()
-	map_tex.custom_minimum_size = Vector2(216, 216)
-	map_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	map_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	map_tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	map_frame.add_child(map_tex)
-
-	## Crisp ColorRect Swatch Legend (no Unicode emoji)
-	var legend_row := HBoxContainer.new()
-	legend_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	legend_row.add_theme_constant_override("separation", 12)
-	rvb.add_child(legend_row)
-	var legend_items := [
-		{"col": Color("8be07b"), "txt": "Path"},
-		{"col": Color("e89228"), "txt": "Fortress"},
-		{"col": Color(1.0, 0.92, 0.2), "txt": "Spawn"},
-		{"col": Color(0.85, 0.35, 0.95), "txt": "Landmarks"},
-	]
-	for item in legend_items:
-		var pair := HBoxContainer.new()
-		pair.add_theme_constant_override("separation", 4)
-		pair.alignment = BoxContainer.ALIGNMENT_CENTER
-		var sw_wrap := CenterContainer.new()
-		var sw := ColorRect.new()
-		sw.custom_minimum_size = Vector2(10, 10)
-		sw.color = item["col"]
-		sw_wrap.add_child(sw)
-		pair.add_child(sw_wrap)
-		var lb := Label.new()
-		lb.text = str(item["txt"])
-		lb.add_theme_font_size_override("font_size", 12)
-		lb.add_theme_color_override("font_color", Color(0.84, 0.88, 0.94))
-		pair.add_child(lb)
-		legend_row.add_child(pair)
-
-	## Difficulty Row (re-parent existing Easy/Normal/Hard buttons on DM/Doom card!)
+	## Center Column: Difficulty Pills (DM / Doom 3D) or Exploration Motto (Maze)
 	var diff_desc := Label.new()
+	diff_desc.add_theme_font_size_override("font_size", 12)
+	diff_desc.add_theme_color_override("font_color", COL_GOLD_SOFT)
 	diff_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	diff_desc.add_theme_font_size_override("font_size", 13)
-	diff_desc.add_theme_color_override("font_color", Color(0.85, 0.89, 0.94))
-	diff_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	if page_key == "dm":
-		var diff_title := Label.new()
-		diff_title.text = "DIFFICULTY"
-		diff_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		diff_title.add_theme_font_size_override("font_size", 12)
-		diff_title.add_theme_color_override("font_color", COL_GOLD)
-		rvb.add_child(diff_title)
+		var diff_vb := VBoxContainer.new()
+		diff_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+		diff_vb.add_theme_constant_override("separation", 4)
+		bhbox.add_child(diff_vb)
 		var diff_row := HBoxContainer.new()
 		diff_row.alignment = BoxContainer.ALIGNMENT_CENTER
-		diff_row.add_theme_constant_override("separation", 10)
-		rvb.add_child(diff_row)
+		diff_row.add_theme_constant_override("separation", 8)
+		diff_vb.add_child(diff_row)
 		for b in [dm_easy_button, dm_normal_button, dm_hard_button]:
 			if b:
 				if b.get_parent():
 					b.get_parent().remove_child(b)
-				b.custom_minimum_size = Vector2(112, 38)
-				b.add_theme_font_size_override("font_size", 16)
+				b.custom_minimum_size = Vector2(96, 36)
+				b.add_theme_font_size_override("font_size", 14)
 				b.focus_mode = Control.FOCUS_NONE
 				b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 				diff_row.add_child(b)
+		diff_vb.add_child(diff_desc)
 	else:
-		diff_desc.text = "Navigate the fog-shrouded hedge labyrinth and reach the Castle Fortress."
-	rvb.add_child(diff_desc)
+		diff_desc.text = "Tap a medallion to inspect, or tap again to embark"
+		diff_desc.custom_minimum_size = Vector2(280, 0)
+		diff_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		bhbox.add_child(diff_desc)
 
-	## Prominent Golden PLAY LEVEL Button
+	## Right Column: Prominent Burnished-Gold PLAY STAGE Button
 	var play_btn := Button.new()
 	play_btn.name = "PlayLevelButton"
-	play_btn.text = "PLAY LEVEL"
-	play_btn.custom_minimum_size = Vector2(260, 52)
-	play_btn.add_theme_font_size_override("font_size", 22)
+	play_btn.text = "PLAY STAGE 01"
+	play_btn.custom_minimum_size = Vector2(224, 52)
+	play_btn.add_theme_font_size_override("font_size", 19)
 	play_btn.focus_mode = Control.FOCUS_NONE
 	play_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	_style_rpg_button(play_btn, Color(0.76, 0.54, 0.14, 1.0), Color(0.92, 0.68, 0.20, 1.0), COL_GOLD_BRIGHT, Color(0.06, 0.08, 0.12), 10, 3)
+	_style_rpg_button(play_btn, Color(0.80, 0.58, 0.16, 1.0), Color(0.95, 0.72, 0.22, 1.0), COL_GOLD_BRIGHT, Color(0.06, 0.08, 0.12), 10, 3)
 	if page_key == "maze":
 		play_btn.pressed.connect(func() -> void: _load_level(_selected_maze_id))
 	else:
 		play_btn.pressed.connect(func() -> void: _launch_dm_or_doom(_selected_dm_id))
-	var play_center := CenterContainer.new()
-	play_center.add_child(play_btn)
-	rvb.add_child(play_center)
+	var play_wrap := CenterContainer.new()
+	play_wrap.add_child(play_btn)
+	bhbox.add_child(play_wrap)
 
 	var bundle := {
+		"backdrop": art,
 		"header_icon": header_icon,
 		"prog_lbl": prog_lbl,
 		"pv_title": pv_title,
 		"pv_status": pv_status,
-		"map_tex": map_tex,
 		"diff_desc": diff_desc,
 		"play_btn": play_btn,
+		"trail_canvas": trail_canvas,
+		"trail_view": trail_view,
+		"nodes_layer": nodes_layer,
+		"reg_btns": reg_btns,
 	}
 	if page_key == "maze":
 		_maze_ui = bundle
+		trail_canvas.resized.connect(_layout_maze_trail)
 	else:
 		_dm_ui = bundle
+		trail_canvas.resized.connect(_layout_dm_trail)
 
 
-func _configure_scroll(scroll: ScrollContainer) -> void:
-	if scroll == null:
-		return
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	scroll.follow_focus = true
-	scroll.scroll_deadzone = 4
-	scroll.mouse_filter = Control.MOUSE_FILTER_STOP
-	var vbar: VScrollBar = scroll.get_v_scroll_bar()
-	if vbar:
-		vbar.custom_minimum_size.x = SCROLLBAR_W
-		vbar.mouse_filter = Control.MOUSE_FILTER_STOP
-		var track := StyleBoxFlat.new()
-		track.bg_color = Color(0.04, 0.08, 0.17, 0.9)
-		track.set_corner_radius_all(6)
-		var grab := StyleBoxFlat.new()
-		grab.bg_color = COL_GOLD
-		grab.set_corner_radius_all(6)
-		vbar.add_theme_stylebox_override("scroll", track)
-		vbar.add_theme_stylebox_override("scroll_focus", track)
-		vbar.add_theme_stylebox_override("grabber", grab)
-		vbar.add_theme_stylebox_override("grabber_highlight", grab)
-		vbar.add_theme_stylebox_override("grabber_pressed", grab)
-
-
-## --- Live Procedural Miniature Map Preview Generator ---
-func _get_map_preview(level_id: int) -> Dictionary:
-	if _map_preview_cache.has(level_id):
-		return _map_preview_cache[level_id]
-	Maze2DData.select_level(level_id)
-	var mat: Array = Maze2DData.load_matrix()
-	var sz: int = Maze2DData.SIZE
-	var scale_px := 4
-	var img := Image.create(sz * scale_px, sz * scale_px, false, Image.FORMAT_RGBA8)
-	var c_wall := Color("184d26")
-	var c_wall_hi := Color("246835")
-	var c_path := Color("8be07b")
-	var c_fort := Color("e89228")
-	var c_gate := Color("fff280")
-	for r in range(sz):
-		for c in range(sz):
-			var is_fort := Maze2DData.is_fortress_cell(r, c)
-			var col := c_path
-			if is_fort:
-				col = c_fort
-			elif r < mat.size() and c < mat[r].size() and int(mat[r][c]) != 0:
-				col = c_wall_hi if ((r + c) % 2 == 0) else c_wall
-			for py in range(scale_px):
-				for px in range(scale_px):
-					img.set_pixel(c * scale_px + px, r * scale_px + py, col)
-	## Highlight Fortress Entrance Gate
-	var gate_dir := str(Maze2DData.FORTRESS_ENTRANCE).to_upper()
-	var gr := int((Maze2DData.FORTRESS_ROW0 + Maze2DData.FORTRESS_ROW1) / 2)
-	var gc := int((Maze2DData.FORTRESS_COL0 + Maze2DData.FORTRESS_COL1) / 2)
-	match gate_dir:
-		"N":
-			gr = Maze2DData.FORTRESS_ROW0
-		"S":
-			gr = Maze2DData.FORTRESS_ROW1
-		"E":
-			gc = Maze2DData.FORTRESS_COL1
-		"W":
-			gc = Maze2DData.FORTRESS_COL0
-	for py in range(scale_px):
-		for px in range(scale_px):
-			img.set_pixel(clampi(gc * scale_px + px, 0, sz * scale_px - 1), clampi(gr * scale_px + py, 0, sz * scale_px - 1), c_gate)
-	## Landmarks
-	for key in Maze2DData.LANDMARKS:
-		var lm: Dictionary = Maze2DData.LANDMARKS[key]
-		var lr := int(lm.get("row", 0))
-		var lc := int(lm.get("col", 0))
-		var lcol := Color(0.85, 0.35, 0.95)
-		match str(key):
-			"orc":
-				lcol = Color(0.95, 0.25, 0.22)
-			"elf":
-				lcol = Color(0.95, 0.92, 0.22)
-			"knight":
-				lcol = Color(0.30, 0.58, 1.0)
-			"dwarf":
-				lcol = Color(0.98, 0.55, 0.78)
-		for py in range(scale_px):
-			for px in range(scale_px):
-				img.set_pixel(clampi(lc * scale_px + px, 0, sz * scale_px - 1), clampi(lr * scale_px + py, 0, sz * scale_px - 1), lcol)
-	## Spawn marker
-	var sr := clampi(Maze2DData.SPAWN_ROW, 0, sz - 1)
-	var sc := clampi(Maze2DData.SPAWN_COL, 0, sz - 1)
-	for py in range(scale_px):
-		for px in range(scale_px):
-			img.set_pixel(sc * scale_px + px, sr * scale_px + py, Color(1.0, 0.92, 0.2))
-	var tex := ImageTexture.create_from_image(img)
-	var gate_word: String = str({"N": "North", "S": "South", "E": "East", "W": "West"}.get(gate_dir, "South"))
-	var out := {"tex": tex, "gate": gate_word}
-	_map_preview_cache[level_id] = out
-	return out
-
-
-## --- Level Tile Grids ---
-func _make_level_tile(level_id: int, display_num: int, mode_key: String) -> Button:
+## --- Quest Trail Medallion Node Builders ---
+func _make_quest_node(level_id: int, display_num: int, mode_key: String, order_idx: int) -> Button:
+	_ensure_quest_textures()
 	var btn := Button.new()
-	btn.custom_minimum_size = Vector2(96, 76)
-	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn.text = ""
+	btn.flat = true
+	btn.clip_contents = false
 	btn.focus_mode = Control.FOCUS_ALL
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	btn.add_theme_font_size_override("font_size", 18)
+	var empty_sb := StyleBoxEmpty.new()
+	btn.add_theme_stylebox_override("normal", empty_sb)
+	btn.add_theme_stylebox_override("hover", empty_sb)
+	btn.add_theme_stylebox_override("pressed", empty_sb)
+	btn.add_theme_stylebox_override("focus", empty_sb)
 	btn.set_meta("level_id", level_id)
 	btn.set_meta("display_num", display_num)
 	btn.set_meta("mode_key", mode_key)
-	_refresh_tile_visual(btn, false)
+	btn.set_meta("order_idx", order_idx)
+
+	var icon := TextureRect.new()
+	icon.name = "MedallionTex"
+	icon.set_anchors_preset(Control.PRESET_FULL_RECT)
+	icon.texture = _tex_node
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	btn.add_child(icon)
+
+	var num_lbl := Label.new()
+	num_lbl.name = "NumLabel"
+	num_lbl.text = "%02d" % display_num
+	num_lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	num_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	num_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	num_lbl.add_theme_font_size_override("font_size", 22)
+	num_lbl.add_theme_color_override("font_color", COL_GOLD_SOFT)
+	num_lbl.add_theme_color_override("font_outline_color", Color(0.06, 0.04, 0.02))
+	num_lbl.add_theme_constant_override("outline_size", 5)
+	num_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	btn.add_child(num_lbl)
+
+	var star := TextureRect.new()
+	star.name = "ClearStar"
+	star.texture = _tex_star
+	star.anchor_left = 1.0
+	star.anchor_right = 1.0
+	star.anchor_top = 1.0
+	star.anchor_bottom = 1.0
+	star.offset_left = -22.0
+	star.offset_right = 4.0
+	star.offset_top = -22.0
+	star.offset_bottom = 4.0
+	star.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	star.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	star.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	star.visible = false
+	btn.add_child(star)
+
+	btn.mouse_entered.connect(_on_quest_node_hover.bind(btn, true))
+	btn.mouse_exited.connect(_on_quest_node_hover.bind(btn, false))
 	return btn
 
 
-func _refresh_tile_visual(btn: Button, selected: bool) -> void:
+func _on_quest_node_hover(btn: Button, entered: bool) -> void:
 	if btn == null:
 		return
-	var lid := int(btn.get_meta("level_id", 1))
-	var disp := int(btn.get_meta("display_num", 1))
-	var mkey := str(btn.get_meta("mode_key", "maze"))
-	var cleared := Prog.is_cleared(mkey, lid)
-	btn.text = "%02d\nCLEAR" % disp if cleared else "%02d" % disp
-	btn.add_theme_font_size_override("font_size", 15 if cleared else 18)
-	var accent := COL_EMERALD if mkey == "maze" else (COL_AMBER if mkey == "doom" else COL_CRIMSON)
-	if selected:
-		_style_rpg_button(btn, Color(0.16, 0.30, 0.52, 0.98), Color(0.20, 0.36, 0.60, 1.0), COL_GOLD_BRIGHT, COL_GOLD_BRIGHT, 10, 3)
-	elif cleared:
-		_style_rpg_button(btn, Color(0.08, 0.22, 0.28, 0.94), Color(0.12, 0.30, 0.36, 0.98), accent, COL_GOLD_SOFT, 10, 2)
-	else:
-		_style_rpg_button(btn, COL_NAVY_MID, COL_NAVY_HOVER, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.62), COL_IVORY, 10, 2)
+	btn.pivot_offset = btn.size * 0.5
+	var tw := btn.create_tween()
+	tw.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	var target: float = 1.09 if entered else 1.0
+	tw.tween_property(btn, "scale", Vector2(target, target), 0.08)
+
+
+func _refresh_node_visual(btn: Button, selected: bool) -> void:
+	if btn == null:
+		return
+	var lid: int = int(btn.get_meta("level_id", 1))
+	var mkey: String = str(btn.get_meta("mode_key", "maze"))
+	var cleared: bool = Prog.is_cleared(mkey, lid)
+	var icon: TextureRect = btn.get_node_or_null("MedallionTex") as TextureRect
+	var num_lbl: Label = btn.get_node_or_null("NumLabel") as Label
+	var star: TextureRect = btn.get_node_or_null("ClearStar") as TextureRect
+	if icon:
+		icon.texture = _tex_node_sel if selected else _tex_node
+	if num_lbl:
+		num_lbl.add_theme_font_size_override("font_size", 26 if selected else 21)
+		num_lbl.add_theme_color_override("font_color", Color(0.18, 0.10, 0.02) if selected else COL_GOLD_SOFT)
+		num_lbl.add_theme_color_override("font_outline_color", Color(1.0, 0.96, 0.78) if selected else Color(0.05, 0.03, 0.02))
+		num_lbl.add_theme_constant_override("outline_size", 4 if selected else 5)
+	if star:
+		star.visible = cleared
+	btn.z_index = 12 if selected else 5
+
+
+func _refresh_region_tabs(ui: Dictionary, active_ch: int) -> void:
+	if ui.is_empty() or not ui.has("reg_btns"):
+		return
+	var btns: Array = ui["reg_btns"]
+	for i in range(btns.size()):
+		var b: Button = btns[i]
+		if b == null:
+			continue
+		var on: bool = (i == active_ch)
+		if on:
+			_style_rpg_button(b, Color(0.18, 0.30, 0.52, 0.96), Color(0.22, 0.36, 0.60, 1.0), COL_GOLD_BRIGHT, COL_GOLD_BRIGHT, 14, 2)
+		else:
+			_style_rpg_button(b, COL_NAVY_DARK, COL_NAVY_HOVER, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.55), COL_IVORY, 14, 1)
+
+
+func _layout_trail_for(ui: Dictionary, buttons_map: Dictionary, order_ids: Array, chapter: int, selected_id: int, mode_key: String, regions: Array) -> void:
+	if ui.is_empty():
+		return
+	var trail_canvas: Control = ui["trail_canvas"]
+	var trail_view: Control = ui["trail_view"]
+	if trail_canvas == null or trail_view == null:
+		return
+	var reg: Dictionary = regions[clampi(chapter, 0, regions.size() - 1)]
+	var start_i: int = int(reg["start"])
+	var count: int = int(reg["count"])
+	var bg_art: TextureRect = ui["backdrop"]
+	if bg_art:
+		bg_art.modulate = reg["tint"]
+
+	var csize: Vector2 = trail_canvas.size
+	if csize.x < 10.0 or csize.y < 10.0:
+		var vp: Vector2 = get_viewport_rect().size
+		if vp.x <= 1.0:
+			vp = Vector2(1280, 720)
+		csize = Vector2(maxf(vp.x - 40.0, 320.0), maxf(vp.y - 220.0, 260.0))
+
+	var pts: Array[Vector2] = []
+	var cleared_flags: Array[bool] = []
+	var sel_local_idx: int = -1
+	for i in range(order_ids.size()):
+		var lid: int = int(order_ids[i])
+		var btn: Button = buttons_map.get(lid, null)
+		if btn == null:
+			continue
+		var in_ch: bool = (i >= start_i and i < start_i + count)
+		btn.visible = in_ch
+		if not in_ch:
+			continue
+		var local_i: int = i - start_i
+		var np: Vector2 = TRAIL_POINTS[clampi(local_i, 0, TRAIL_POINTS.size() - 1)]
+		var is_sel: bool = (lid == selected_id)
+		if is_sel:
+			sel_local_idx = local_i
+		btn.set_meta("mode_key", mode_key)
+		_refresh_node_visual(btn, is_sel)
+		var dia: float = 80.0 if is_sel else 66.0
+		var cx: float = np.x * csize.x
+		var cy: float = np.y * csize.y
+		btn.size = Vector2(dia, dia)
+		btn.position = Vector2(cx - dia * 0.5, cy - dia * 0.5)
+		btn.pivot_offset = btn.size * 0.5
+		pts.append(np)
+		cleared_flags.append(Prog.is_cleared(mode_key, lid))
+
+	if trail_view.has_method("set_trail_state"):
+		trail_view.call("set_trail_state", pts, sel_local_idx, cleared_flags)
+	_refresh_region_tabs(ui, chapter)
 
 
 func _build_level_buttons() -> void:
-	for child in level_grid.get_children():
+	if _maze_ui.is_empty():
+		return
+	var nodes_layer: Control = _maze_ui["nodes_layer"]
+	for child in nodes_layer.get_children():
 		child.queue_free()
 	_level_buttons.clear()
-	level_grid.columns = 5
-	level_grid.add_theme_constant_override("h_separation", 10)
-	level_grid.add_theme_constant_override("v_separation", 10)
-	for id in Maze2DData.MENU_ORDER:
-		var disp := Maze2DData.display_level_number(int(id))
-		var btn := _make_level_tile(int(id), disp, "maze")
-		btn.name = "LevelBtn_%d" % int(id)
-		btn.pressed.connect(_on_maze_tile_clicked.bind(int(id)))
-		level_grid.add_child(btn)
-		_level_buttons[int(id)] = btn
+	for i in range(Maze2DData.MENU_ORDER.size()):
+		var id: int = int(Maze2DData.MENU_ORDER[i])
+		var disp: int = Maze2DData.display_level_number(id)
+		var btn := _make_quest_node(id, disp, "maze", i)
+		btn.name = "LevelBtn_%d" % id
+		btn.pressed.connect(_on_maze_tile_clicked.bind(id))
+		nodes_layer.add_child(btn)
+		_level_buttons[id] = btn
+	_select_maze_level(_selected_maze_id)
+
+
+func _layout_maze_trail() -> void:
+	_layout_trail_for(_maze_ui, _level_buttons, Maze2DData.MENU_ORDER, _maze_chapter, _selected_maze_id, "maze", MAZE_REGIONS)
+
+
+func _on_maze_chapter_tab(ch: int) -> void:
+	_maze_chapter = clampi(ch, 0, MAZE_REGIONS.size() - 1)
+	var reg: Dictionary = MAZE_REGIONS[_maze_chapter]
+	var start_i: int = int(reg["start"])
+	if start_i < Maze2DData.MENU_ORDER.size():
+		_selected_maze_id = int(Maze2DData.MENU_ORDER[start_i])
 	_select_maze_level(_selected_maze_id)
 
 
@@ -976,46 +1126,55 @@ func _on_maze_tile_clicked(level_id: int) -> void:
 
 func _select_maze_level(level_id: int) -> void:
 	_selected_maze_id = level_id
-	for id in _level_buttons:
-		_refresh_tile_visual(_level_buttons[id], int(id) == level_id)
-	var prev := _get_map_preview(level_id)
-	var disp := Maze2DData.display_level_number(level_id)
-	var cleared := Prog.is_cleared("maze", level_id)
+	var ord_idx: int = Maze2DData.MENU_ORDER.find(level_id)
+	if ord_idx >= 0:
+		_maze_chapter = clampi(int(ord_idx / 10), 0, MAZE_REGIONS.size() - 1)
+	var disp: int = Maze2DData.display_level_number(level_id)
+	var cleared: bool = Prog.is_cleared("maze", level_id)
+	var best_t: float = Prog.get_best_time("maze", level_id)
 	if not _maze_ui.is_empty():
 		(_maze_ui["prog_lbl"] as Label).text = "Cleared %d / %d" % [Prog.count_cleared("maze", Maze2DData.MENU_ORDER), Maze2DData.MENU_ORDER.size()]
-		(_maze_ui["pv_title"] as Label).text = "LEVEL %02d" % disp
-		(_maze_ui["pv_status"] as Label).text = "%s  |  Fortress Gate: %s" % ["Cleared" if cleared else "Unexplored", str(prev["gate"])]
-		(_maze_ui["map_tex"] as TextureRect).texture = prev["tex"]
-		(_maze_ui["play_btn"] as Button).text = "PLAY LEVEL %02d" % disp
-
-
-func _dm_level_scroll() -> ScrollContainer:
-	return dm_panel.get_node_or_null("DmLevelScroll") as ScrollContainer
+		(_maze_ui["pv_title"] as Label).text = "STAGE %02d: %s" % [disp, _stage_title_for(disp).to_upper()]
+		if cleared and best_t > 0.0:
+			(_maze_ui["pv_status"] as Label).text = "Cleared  |  Best Time: %s" % Prog.format_time(best_t)
+		elif cleared:
+			(_maze_ui["pv_status"] as Label).text = "Stage Cleared  |  Ready to Replay"
+		else:
+			(_maze_ui["pv_status"] as Label).text = "Fog of War: Unexplored  |  Find the hidden Castle Fortress"
+		(_maze_ui["play_btn"] as Button).text = "PLAY STAGE %02d" % disp
+	_layout_maze_trail()
 
 
 func _build_dm_level_buttons() -> void:
-	var scroll := _dm_level_scroll()
-	if scroll == null:
+	if _dm_ui.is_empty():
 		return
-	var grid: GridContainer = scroll.get_node_or_null("DmLevelGrid") as GridContainer
-	if grid == null:
-		grid = GridContainer.new()
-		grid.name = "DmLevelGrid"
-		scroll.add_child(grid)
-	for child in grid.get_children():
+	var nodes_layer: Control = _dm_ui["nodes_layer"]
+	for child in nodes_layer.get_children():
 		child.queue_free()
 	_dm_level_buttons.clear()
-	grid.columns = 4
-	grid.add_theme_constant_override("h_separation", 12)
-	grid.add_theme_constant_override("v_separation", 12)
-	for i in Cfg.DM_MENU_ORDER.size():
+	for i in range(Cfg.DM_MENU_ORDER.size()):
 		var id: int = int(Cfg.DM_MENU_ORDER[i])
 		var disp: int = int(Cfg.DM_MENU_DISPLAY[i])
-		var btn := _make_level_tile(id, disp, _select_mode)
+		var btn := _make_quest_node(id, disp, _select_mode, i)
 		btn.name = "DmLevelBtn_%d" % id
 		btn.pressed.connect(_on_dm_tile_clicked.bind(id))
-		grid.add_child(btn)
+		nodes_layer.add_child(btn)
 		_dm_level_buttons[id] = btn
+	_select_dm_level(_selected_dm_id)
+
+
+func _layout_dm_trail() -> void:
+	var order: Array = DoomCfg.DOOM_MENU_ORDER if _select_mode == "doom" else Cfg.DM_MENU_ORDER
+	_layout_trail_for(_dm_ui, _dm_level_buttons, order, _dm_chapter, _selected_dm_id, _select_mode, DM_REGIONS)
+
+
+func _on_dm_chapter_tab(ch: int) -> void:
+	_dm_chapter = clampi(ch, 0, DM_REGIONS.size() - 1)
+	var reg: Dictionary = DM_REGIONS[_dm_chapter]
+	var start_i: int = int(reg["start"])
+	var order: Array = DoomCfg.DOOM_MENU_ORDER if _select_mode == "doom" else Cfg.DM_MENU_ORDER
+	if start_i < order.size():
+		_selected_dm_id = int(order[start_i])
 	_select_dm_level(_selected_dm_id)
 
 
@@ -1028,29 +1187,31 @@ func _on_dm_tile_clicked(level_id: int) -> void:
 
 func _select_dm_level(level_id: int) -> void:
 	_selected_dm_id = level_id
-	for id in _dm_level_buttons:
-		var b: Button = _dm_level_buttons[id]
-		b.set_meta("mode_key", _select_mode)
-		_refresh_tile_visual(b, int(id) == level_id)
-	var prev := _get_map_preview(level_id)
-	var disp := Maze2DData.display_level_number(level_id)
-	var cleared := Prog.is_cleared(_select_mode, level_id)
-	var best_t := Prog.get_best_time(_select_mode, level_id)
-	var order := DoomCfg.DOOM_MENU_ORDER if _select_mode == "doom" else Cfg.DM_MENU_ORDER
+	var order: Array = DoomCfg.DOOM_MENU_ORDER if _select_mode == "doom" else Cfg.DM_MENU_ORDER
+	var ord_idx: int = order.find(level_id)
+	if ord_idx >= 0:
+		_dm_chapter = clampi(int(ord_idx / 10), 0, DM_REGIONS.size() - 1)
+	var disp: int = Maze2DData.display_level_number(level_id)
+	var cleared: bool = Prog.is_cleared(_select_mode, level_id)
+	var best_t: float = Prog.get_best_time(_select_mode, level_id)
 	if not _dm_ui.is_empty():
 		(_dm_ui["prog_lbl"] as Label).text = "Cleared %d / %d" % [Prog.count_cleared(_select_mode, order), order.size()]
-		(_dm_ui["pv_title"] as Label).text = "LEVEL %02d" % disp
-		var best_str := "Best: %s" % Prog.format_time(best_t) if cleared else "Not yet cleared"
-		(_dm_ui["pv_status"] as Label).text = "%s  |  Gate: %s" % [best_str, str(prev["gate"])]
-		(_dm_ui["map_tex"] as TextureRect).texture = prev["tex"]
-		(_dm_ui["play_btn"] as Button).text = "PLAY LEVEL %02d" % disp
+		(_dm_ui["pv_title"] as Label).text = "STAGE %02d: %s" % [disp, _stage_title_for(disp).to_upper()]
+		if cleared and best_t > 0.0:
+			(_dm_ui["pv_status"] as Label).text = "Cleared  |  Best Time: %s" % Prog.format_time(best_t)
+		elif cleared:
+			(_dm_ui["pv_status"] as Label).text = "Stage Cleared  |  Ready to Replay"
+		else:
+			(_dm_ui["pv_status"] as Label).text = "Fog of War: Unexplored  |  Defeat foes or reach the Castle"
+		(_dm_ui["play_btn"] as Button).text = "PLAY STAGE %02d" % disp
+	_layout_dm_trail()
 
 
 func _refresh_dm_diff_buttons() -> void:
 	var specs := {
-		"easy": {"btn": dm_easy_button, "col": COL_EMERALD, "desc": "Easy: Extra HP, slower enemies, more Energy Orbs."},
-		"normal": {"btn": dm_normal_button, "col": COL_GOLD_BRIGHT, "desc": "Normal: Balanced combat, AI pace, and 4 Energy Orbs."},
-		"hard": {"btn": dm_hard_button, "col": COL_CRIMSON, "desc": "Hard: Tougher, faster enemies and fewer Energy Orbs."},
+		"easy": {"btn": dm_easy_button, "col": COL_EMERALD, "desc": "Easy: Extra HP, slower foes, more Orbs"},
+		"normal": {"btn": dm_normal_button, "col": COL_GOLD_BRIGHT, "desc": "Normal: Balanced combat & AI pace"},
+		"hard": {"btn": dm_hard_button, "col": COL_CRIMSON, "desc": "Hard: Tougher foes & fewer Orbs"},
 	}
 	for key in specs:
 		var b: Button = specs[key]["btn"]
@@ -1058,11 +1219,11 @@ func _refresh_dm_diff_buttons() -> void:
 			continue
 		var on: bool = (key == _dm_diff_selected)
 		var accent: Color = specs[key]["col"]
-		b.text = ("[%s]" % key.capitalize()) if on else key.capitalize()
+		b.text = str(key).to_upper()
 		if on:
-			_style_rpg_button(b, Color(accent.r * 0.35, accent.g * 0.35, accent.b * 0.35, 0.98), Color(accent.r * 0.45, accent.g * 0.45, accent.b * 0.45, 1.0), accent, COL_GOLD_BRIGHT, 16, 3)
+			_style_rpg_button(b, Color(accent.r * 0.34, accent.g * 0.34, accent.b * 0.34, 0.98), Color(accent.r * 0.44, accent.g * 0.44, accent.b * 0.44, 1.0), COL_GOLD_BRIGHT, COL_GOLD_BRIGHT, 14, 3)
 		else:
-			_style_rpg_button(b, COL_NAVY_MID, COL_NAVY_HOVER, Color(accent.r, accent.g, accent.b, 0.45), COL_IVORY, 16, 2)
+			_style_rpg_button(b, COL_NAVY_MID, COL_NAVY_HOVER, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.45), COL_IVORY, 14, 1)
 	if not _dm_ui.is_empty() and specs.has(_dm_diff_selected):
 		(_dm_ui["diff_desc"] as Label).text = str(specs[_dm_diff_selected]["desc"])
 
@@ -1071,12 +1232,12 @@ func _apply_select_panel_mode() -> void:
 	if dm_panel == null:
 		return
 	var title: Label = dm_panel.get_node_or_null("TitleLabel") as Label
-	var doom_mode := (_select_mode == "doom")
+	var doom_mode: bool = (_select_mode == "doom")
 	if title:
-		title.text = "DOOM 3D - SELECT LEVEL" if doom_mode else "DEATHMATCH - SELECT LEVEL"
+		title.text = "DOOM 3D - SELECT STAGE" if doom_mode else "DEATHMATCH - SELECT STAGE"
 		title.add_theme_color_override("font_color", COL_AMBER if doom_mode else COL_GOLD_BRIGHT)
 	if not _dm_ui.is_empty() and _dm_ui.has("header_icon"):
-		var hic := _dm_ui["header_icon"] as TextureRect
+		var hic: TextureRect = _dm_ui["header_icon"] as TextureRect
 		if hic:
 			hic.texture = Maze2DTex.load_texture(RPG_ICON_DOOM if doom_mode else RPG_ICON_DM)
 	_select_dm_level(_selected_dm_id)
@@ -1108,10 +1269,10 @@ func _show_level_select() -> void:
 		dm_panel.visible = false
 	var title: Label = level_panel.get_node_or_null("TitleLabel") as Label
 	if title:
-		title.text = "MAZE - SELECT LEVEL"
-		title.add_theme_color_override("font_color", COL_EMERALD)
-	level_scroll.scroll_vertical = 0
+		title.text = "MAZE - SELECT STAGE"
+		title.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
 	_select_maze_level(_selected_maze_id)
+	call_deferred("_layout_maze_trail")
 	_fade_in_panel(level_panel)
 
 
@@ -1119,10 +1280,8 @@ func _show_dm_select() -> void:
 	cover_panel.visible = false
 	level_panel.visible = false
 	dm_panel.visible = true
-	var scroll := _dm_level_scroll()
-	if scroll:
-		scroll.scroll_vertical = 0
 	_apply_select_panel_mode()
+	call_deferred("_layout_dm_trail")
 	_fade_in_panel(dm_panel)
 
 
@@ -1199,73 +1358,22 @@ func _on_dm_difficulty(diff: String) -> void:
 	_refresh_dm_diff_buttons()
 
 
-## --- Scroll & Touch Drag Helpers ---
-func _active_level_scroll() -> ScrollContainer:
-	if level_panel != null and level_panel.visible:
-		return level_scroll
-	if dm_panel != null and dm_panel.visible:
-		return _dm_level_scroll()
-	return null
-
-
+## --- Legacy Scroll Signal Stubs (Preserved for Scene Connections) ---
 func _on_scroll_up() -> void:
-	level_scroll.scroll_vertical = max(0, level_scroll.scroll_vertical - int(SCROLL_PAGE))
+	pass
 
 
 func _on_scroll_down() -> void:
-	level_scroll.scroll_vertical = level_scroll.scroll_vertical + int(SCROLL_PAGE)
-
-
-func _point_in_active_level_scroll(pos: Vector2) -> bool:
-	var scroll := _active_level_scroll()
-	if scroll == null:
-		return false
-	return scroll.get_global_rect().has_point(pos)
-
-
-func _input(event: InputEvent) -> void:
-	var scroll := _active_level_scroll()
-	if scroll == null:
-		return
-	if event is InputEventScreenTouch:
-		var st := event as InputEventScreenTouch
-		if st.pressed and _point_in_active_level_scroll(st.position):
-			_touch_scroll_active = true
-			_touch_dragging = false
-			_touch_start_y = st.position.y
-			_touch_start_scroll = scroll.scroll_vertical
-		elif not st.pressed:
-			_touch_scroll_active = false
-			_touch_dragging = false
-	elif event is InputEventScreenDrag and _touch_scroll_active:
-		var sd := event as InputEventScreenDrag
-		var dy: float = sd.position.y - _touch_start_y
-		if absf(dy) >= TOUCH_DRAG_THRESH:
-			_touch_dragging = true
-			scroll.scroll_vertical = maxi(0, int(_touch_start_scroll - dy))
-			get_viewport().set_input_as_handled()
-	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		var mb := event as InputEventMouseButton
-		if mb.pressed and _point_in_active_level_scroll(mb.position):
-			_mouse_scroll_active = true
-			_mouse_dragging = false
-			_mouse_start_y = mb.position.y
-			_mouse_start_scroll = scroll.scroll_vertical
-		elif not mb.pressed:
-			_mouse_scroll_active = false
-			_mouse_dragging = false
-	elif event is InputEventMouseMotion and _mouse_scroll_active and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
-		var mm := event as InputEventMouseMotion
-		var dy2: float = mm.position.y - _mouse_start_y
-		if absf(dy2) >= TOUCH_DRAG_THRESH:
-			_mouse_dragging = true
-			scroll.scroll_vertical = maxi(0, int(_mouse_start_scroll - dy2))
-			get_viewport().set_input_as_handled()
+	pass
 
 
 ## --- Hover/Press Feedback & Fullscreen ---
 func _on_menu_resized() -> void:
 	_layout_cover_buttons()
+	if level_panel and level_panel.visible:
+		_layout_maze_trail()
+	if dm_panel and dm_panel.visible:
+		_layout_dm_trail()
 
 
 func _wire_cover_button_feedback(btn: TextureButton) -> void:
