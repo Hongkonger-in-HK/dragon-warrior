@@ -1621,7 +1621,9 @@ func can_scroll_levels() -> bool:
 
 
 func can_scroll_dm_levels() -> bool:
-	var scroll := _dm_level_scroll()
+	if dm_panel == null:
+		return false
+	var scroll: ScrollContainer = dm_panel.get_node_or_null("DmLevelScroll") as ScrollContainer
 	if scroll == null:
 		return false
 	var vbar: VScrollBar = scroll.get_v_scroll_bar()
