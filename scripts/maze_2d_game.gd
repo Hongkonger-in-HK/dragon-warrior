@@ -10,6 +10,63 @@ extends Node2D
 
 const Data = preload("res://scripts/maze_2d_data.gd")
 const Tex = preload("res://scripts/maze_2d_tex.gd")
+const Prog = preload("res://scripts/game_progress.gd")
+const MazeSfxScr = preload("res://scripts/maze_sfx.gd")
+const MazeFxScr = preload("res://scripts/maze_fx_layer.gd")
+
+const RPG_ICON_MAZE := "res://assets/2d/rpg_icon_maze.png"
+const QUEST_STAR_TEX := "res://assets/2d/quest_star.png"
+
+## Classic RPG Palette (matching Front Page & Kingdom Quest Trail)
+const COL_NAVY_DARK := Color(0.055, 0.115, 0.235, 0.94)
+const COL_NAVY_MID := Color(0.085, 0.175, 0.345, 0.96)
+const COL_NAVY_HOVER := Color(0.125, 0.245, 0.455, 0.98)
+const COL_NAVY_PRESS := Color(0.045, 0.095, 0.195, 0.98)
+const COL_GOLD := Color(0.87, 0.71, 0.30, 1.0)
+const COL_GOLD_BRIGHT := Color(1.0, 0.88, 0.44, 1.0)
+const COL_GOLD_SOFT := Color(0.98, 0.93, 0.74, 1.0)
+const COL_IVORY := Color(0.95, 0.94, 0.88, 1.0)
+const COL_EMERALD := Color(0.24, 0.82, 0.50, 1.0)
+
+const STAGE_NAMES: Array[String] = [
+	"Sunlit Hedge Gate", "Emerald Crossing", "Whispering Hedges", "Meadow Labyrinth", "Old Oak Hollow",
+	"Brookside Trail", "Mossy Archway", "Ranger's Watch", "Briarstone Pass", "Stone Bridge Outpost",
+	"Mist-Bound Causeway", "Silver River Bend", "Sunken Courtyard", "Fogbound Cloister", "Sentinel's Grove",
+	"Twilight Hedgerow", "Ironwood Maze", "Watchtower Ruins", "Shadowed Ravine", "Outer Bastion Gate",
+	"Highland Approach", "Knight's Gauntlet", "Stormwall Courtyard", "Cragspire Pass", "Royal Garden Vault",
+	"Griffin Ramparts", "Sovereign's Keep", "Citadel Labyrinth", "Dragon's Spire", "Throne of the Fortress",
+]
+
+const BIOMES: Array = [
+	{
+		"name": "I. SUNLIT MEADOWS",
+		"floor_mod": Color(1.0, 1.0, 1.0, 1.0),
+		"tree_mod": Color(1.0, 1.0, 1.0, 1.0),
+		"fort_mod": Color(1.0, 1.0, 1.0, 1.0),
+		"badge_col": Color(0.32, 0.90, 0.56, 1.0),
+	},
+	{
+		"name": "II. MISTY RIVERLANDS",
+		"floor_mod": Color(0.84, 0.91, 0.87, 1.0),
+		"tree_mod": Color(0.88, 0.78, 0.64, 1.0),
+		"fort_mod": Color(0.92, 0.90, 0.85, 1.0),
+		"badge_col": Color(0.56, 0.86, 0.98, 1.0),
+	},
+	{
+		"name": "III. CASTLE HIGHLANDS",
+		"floor_mod": Color(0.68, 0.74, 0.88, 1.0),
+		"tree_mod": Color(0.60, 0.68, 0.84, 1.0),
+		"fort_mod": Color(0.86, 0.84, 0.96, 1.0),
+		"badge_col": Color(1.0, 0.72, 0.30, 1.0),
+	},
+]
+
+const STATUE_SECTORS := {
+	"elf": "NW",
+	"orc": "NE",
+	"dwarf": "SW",
+	"knight": "SE",
+}
 
 const FOG_UNKNOWN := 0
 const FOG_EXPLORED := 1
@@ -53,6 +110,7 @@ const COLOR_MINI_WALL := Color("1B5E20")
 const COLOR_MINI_UNKNOWN := Color(0, 0, 0, 1)  # solid black (Fog-style unknown)
 const COLOR_MINI_DRAGON := Color(1.0, 0.85, 0.1, 1)
 const COLOR_MINI_LANDMARK := Color(1.0, 0.4, 0.9, 1)
+const COLOR_MINI_LANDMARK_SEARCHED := Color(0.32, 0.94, 0.78, 1)
 const COLOR_MINI_FORTRESS := Color(0.95, 0.55, 0.15, 1)
 
 var matrix: Array = []
@@ -88,6 +146,7 @@ var _focus_released: bool = false
 ## Root kept as "DPad" for smoke path UI/DPad; children = MoveStick + SearchButton.
 var dpad_root: Control = null
 var move_stick: Control = null
+var _search_button: TextureButton = null
 
 ## fog[row][col] ∈ {UNKNOWN, EXPLORED, VISIBLE}
 var fog: Array = []
@@ -110,6 +169,35 @@ const ENTRANCE_SEAL_CELLS := [
 	Vector2i(30, 14),  # SE
 ]
 
+## Upgraded Classic RPG Maze state (Steps 1-4: HUD, FX, SFX, Biomes)
+var _sfx: Node = null
+var _fx: Node2D = null
+var _biome_id: int = 0
+var _elapsed_sec: float = 0.0
+var _steps_count: int = 0
+var _anim_t: float = 0.0
+var _bump_nudge: Vector2 = Vector2.ZERO
+var _last_bump_ms: int = 0
+var _last_hud_sec: int = -1
+var _visited_cells: Dictionary = {}
+var _visited_points: Array[Vector2] = []
+var _searched_statues: Dictionary = {}
+var _hinted_statues: Dictionary = {}
+var _near_statue_key: String = ""
+var _hud_panel: Panel = null
+var _hud_title_lbl: Label = null
+var _hud_stats_lbl: Label = null
+var _statue_prompt_panel: Panel = null
+var _statue_prompt_lbl: Label = null
+var _toast_panel: Panel = null
+var _toast_lbl: Label = null
+var _toast_timer: float = 0.0
+var _win_card: Panel = null
+var _win_stars: Array[TextureRect] = []
+var _win_best_lbl: Label = null
+var _win_stats_lbl: Label = null
+var _replay_button: Button = null
+
 @onready var maze_layer: Node2D = $MazeLayer
 @onready var landmarks_layer: Node2D = $LandmarksLayer
 @onready var fortress_sprite: Sprite2D = $Fortress
@@ -125,8 +213,8 @@ const ENTRANCE_SEAL_CELLS := [
 
 const MAIN_MENU_SCENE := "res://scenes/ui/main_menu.tscn"
 
-const HINT_TEXT := "WASD / arrows or joystick to move · Space / E Search · M / Tab minimap · Reach fortress to win"
-const WIN_TEXT := "You Win"
+const HINT_TEXT := "WASD / Joystick: Move  |  Space / E: Search Statue  |  M / Tap Map: Expand"
+const WIN_TEXT := "STAGE CLEARED!"
 
 ## 0-based index matching menu LEVEL_SCENES; derived from Maze2DData.level_id.
 var level_index: int = 0
@@ -136,14 +224,29 @@ var has_next_level: bool = false
 func _ready() -> void:
 	level_index = max(0, Data.level_id - 1)
 	has_next_level = Data.has_next_level()
+	var disp_num: int = Data.display_level_number()
+	_biome_id = clampi(int((disp_num - 1) / 10), 0, BIOMES.size() - 1)
 	matrix = Data.load_matrix()
 	if matrix.is_empty():
 		push_error("maze_2d: empty matrix")
 		return
 	facing_dr = -1
 	facing_dc = 0
+	_elapsed_sec = 0.0
+	_steps_count = 0
+	_visited_cells.clear()
+	_visited_points.clear()
+	_searched_statues.clear()
+	_hinted_statues.clear()
+	_near_statue_key = ""
 	## Never show default gray outside the maze bitmap.
 	RenderingServer.set_default_clear_color(COLOR_WORLD_CLEAR)
+	_sfx = MazeSfxScr.new()
+	add_child(_sfx)
+	_fx = MazeFxScr.new()
+	add_child(_fx)
+	if _fx.has_method("set_biome"):
+		_fx.call("set_biome", _biome_id)
 	_init_fog()
 	_build_maze_visual()
 	_place_fortress()
@@ -151,20 +254,25 @@ func _ready() -> void:
 	_setup_fog_visual()
 	_setup_minimap()
 	_place_dragon()
+	_record_visited_cell(dragon_row, dragon_col)
 	_setup_camera()
 	_reveal_around_dragon()
 	_update_fog_visual()
 	_update_minimap()
 	_sync_landmark_visibility()
 	win_panel.visible = false
+	_setup_rpg_win_panel()
 	_setup_win_buttons()
 	_harden_input_focus()
 	_setup_dpad()
+	_setup_rpg_hud()
 	_setup_pause()
-	hint_label.text = HINT_TEXT
-	hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	print("MAZE2D_READY level=%d spawn=(%d,%d) size=%dx%d fog_r=%d fortress=cols%d-%d next=%s" % [
-		Data.level_id, dragon_row, dragon_col, Data.SIZE, Data.SIZE, FOG_RADIUS,
+	_update_nearby_statue_prompt()
+	_refresh_rpg_hud(true)
+	if _fx.has_method("set_dragon_state"):
+		_fx.call("set_dragon_state", dragon.position, 0.0)
+	print("MAZE2D_READY level=%d display=%d biome=%d spawn=(%d,%d) size=%dx%d fog_r=%d fortress=cols%d-%d next=%s" % [
+		Data.level_id, disp_num, _biome_id, dragon_row, dragon_col, Data.SIZE, Data.SIZE, FOG_RADIUS,
 		Data.FORTRESS_COL0, Data.FORTRESS_COL1, has_next_level
 	])
 
@@ -227,6 +335,8 @@ func _build_maze_visual() -> void:
 	spr.texture = ImageTexture.create_from_image(img)
 	spr.position = Vector2.ZERO
 	spr.z_index = 0
+	var biome: Dictionary = BIOMES[_biome_id]
+	spr.modulate = biome["floor_mod"]
 	maze_layer.add_child(spr)
 	_place_tree_sprites()
 	_clear_exterior_trees()
@@ -277,6 +387,8 @@ func _place_tree_sprites() -> void:
 	var trees := Node2D.new()
 	trees.name = "Trees"
 	trees.z_index = 1
+	var biome: Dictionary = BIOMES[_biome_id]
+	trees.modulate = biome["tree_mod"]
 	maze_layer.add_child(trees)
 	var variants: Array = []
 	for p in TREE_SPRITES:
@@ -304,7 +416,7 @@ func _place_tree_sprites() -> void:
 			ts.position = Data.cell_center_px(r, c)
 			var tex: Texture2D = ts.texture
 			if tex:
-				## Slightly oversized so canopies overlap → denser forest look.
+				## Slightly oversized so canopies overlap -> denser forest look.
 				var target := float(Data.CELL_SIZE) * 1.15
 				ts.scale = Vector2(target / float(tex.get_width()), target / float(tex.get_height()))
 			trees.add_child(ts)
@@ -362,9 +474,11 @@ func _place_entrance_seal_trees() -> void:
 			existing.queue_free()
 	var seal := Node2D.new()
 	seal.name = "EntranceSeal"
-	## Absolute draw order above FogSprite (FogLayer z=5 + FogSprite z=5 → 10); below UI CanvasLayer.
+	## Absolute draw order above FogSprite (FogLayer z=5 + FogSprite z=5 -> 10); below UI CanvasLayer.
 	seal.z_as_relative = false
 	seal.z_index = 11
+	var biome: Dictionary = BIOMES[_biome_id]
+	seal.modulate = biome["tree_mod"]
 	add_child(seal)
 	var tex: Texture2D = null
 	if Tex.file_ok(TREE_SPRITE):
@@ -433,6 +547,8 @@ func _place_fortress() -> void:
 	if tex:
 		fortress_sprite.scale = block / Vector2(tex.get_width(), tex.get_height())
 	fortress_sprite.z_index = 2
+	var biome: Dictionary = BIOMES[_biome_id]
+	fortress_sprite.modulate = biome["fort_mod"]
 	print("MAZE2D_FORTRESS_SPRITE entrance=%s requested=%s loaded=%s" % [
 		Data.FORTRESS_ENTRANCE, requested, path
 	])
@@ -631,6 +747,8 @@ func toggle_minimap_mode() -> void:
 	_apply_parchment_frame()
 	_layout_minimap()
 	_update_minimap()
+	if _sfx and _sfx.has_method("play"):
+		_sfx.call("play", "minimap", -7.5, 0.06)
 	print("MAZE2D_MINIMAP_MODE expanded=%s frame=%s" % [_minimap_expanded, _frame_path_for_mode()])
 
 
@@ -937,11 +1055,13 @@ func _build_move_stick_and_search() -> void:
 	sb.custom_minimum_size = Vector2(search_s, search_s)
 	sb.size = Vector2(search_s, search_s)
 	sb.position = Vector2(stick_s + gap, (stick_s - search_s) * 0.5)
+	sb.pivot_offset = sb.size * 0.5
+	_search_button = sb
 	dpad_root.add_child(sb)
 
 
 func _quantize_stick(v: Vector2) -> Vector2i:
-	## Nearest cardinal grid step from stick; ZERO inside deadzone. (dc, dr) as Vector2i.x/y? → return (dc, dr) via x=dc y=dr
+	## Nearest cardinal grid step from stick; ZERO inside deadzone. (dc, dr) as Vector2i.x/y? -> return (dc, dr) via x=dc y=dr
 	if v.length() < STICK_DEADZONE:
 		return Vector2i.ZERO
 	if absf(v.x) >= absf(v.y):
@@ -1027,9 +1147,14 @@ func _pad_move_dir() -> Vector2i:
 func _process(delta: float) -> void:
 	if _is_game_paused():
 		return
+	_anim_t += delta
 	_advance_step_visual(delta)
+	_update_toast(delta)
+	_update_dragon_polish(delta)
 	if won:
 		return
+	_elapsed_sec += delta
+	_refresh_rpg_hud(false)
 	_sync_pad_from_stick()
 	_clear_pad_if_buffered()
 	var md := _pad_move_dir()
@@ -1046,6 +1171,36 @@ func _process(delta: float) -> void:
 		_try_step(dr, dc)
 	if not _is_visual_moving() and camera:
 		camera.position = dragon.position
+
+
+func _update_dragon_polish(delta: float) -> void:
+	## Lively flight bob, step jump arc, directional facing flip, subtle tilt, and Search button glow
+	_bump_nudge = _bump_nudge.lerp(Vector2.ZERO, minf(1.0, delta * 18.0))
+	var bob: float = sin(_anim_t * 4.2) * 2.1
+	var step_arc: float = -sin(_vis_t * PI) * 4.2 if _is_visual_moving() else 0.0
+	if dragon:
+		if facing_dc < 0:
+			dragon.flip_h = true
+		elif facing_dc > 0:
+			dragon.flip_h = false
+		var target_rot: float = 0.0
+		if _is_visual_moving():
+			target_rot = 0.08 * float(facing_dc) if facing_dc != 0 else 0.04 * float(facing_dr)
+		dragon.rotation = lerpf(dragon.rotation, target_rot, minf(1.0, delta * 16.0))
+		var sx: float = maxf(0.01, absf(dragon.scale.x))
+		var sy: float = maxf(0.01, absf(dragon.scale.y))
+		dragon.offset = Vector2(_bump_nudge.x / sx, (bob + step_arc + _bump_nudge.y) / sy)
+	if _fx and _fx.has_method("set_dragon_state"):
+		_fx.call("set_dragon_state", dragon.position, bob + step_arc)
+	if _search_button and is_instance_valid(_search_button):
+		if _near_statue_key != "" and not won:
+			var p: float = 0.5 + 0.5 * sin(_anim_t * 6.0)
+			_search_button.modulate = Color(1.0 + p * 0.30, 0.96 + p * 0.22, 0.52 + p * 0.25, 1.0)
+			var sc: float = 1.0 + p * 0.09
+			_search_button.scale = Vector2(sc, sc)
+		else:
+			_search_button.modulate = Color(1, 1, 1, 1)
+			_search_button.scale = Vector2.ONE
 
 
 func _keyboard_move_dir() -> Vector2i:
@@ -1105,7 +1260,7 @@ func _advance_step_visual(delta: float) -> void:
 func _set_stick_visual_emphasis(touch_active: bool) -> void:
 	if dpad_root == null or not is_instance_valid(dpad_root):
 		return
-	dpad_root.modulate = Color(1, 1, 1, 1) if touch_active else Color(1, 1, 1, 0.45)
+	dpad_root.modulate = Color(1, 1, 1, 1) if touch_active else Color(1, 1, 1, 0.55)
 	dpad_root.mouse_filter = Control.MOUSE_FILTER_STOP
 
 
@@ -1138,8 +1293,8 @@ func _setup_pause() -> void:
 	pause_menu.restart_requested.connect(_on_pause_restart)
 	pause_menu.main_menu_requested.connect(_on_return_to_menu)
 	add_child(pause_menu)
-	if pause_menu.has_method("nudge_top_hud"):
-		pause_menu.nudge_top_hud(hint_label)
+	if pause_menu.has_method("nudge_top_hud") and _hud_panel:
+		pause_menu.nudge_top_hud(_hud_panel)
 
 
 func get_pause_menu() -> Node:
@@ -1169,28 +1324,59 @@ func set_pad_dir(dr: int, dc: int) -> void:
 		_pad_hold_frames = PAD_HOLD_BUFFER_FRAMES
 
 
+func _trigger_wall_bump(dr: int, dc: int) -> void:
+	facing_dr = dr
+	facing_dc = dc
+	var now: int = Time.get_ticks_msec()
+	if now - _last_bump_ms >= 190:
+		_last_bump_ms = now
+		_bump_nudge = Vector2(float(dc) * 4.5, float(dr) * 4.5)
+		if _sfx and _sfx.has_method("play"):
+			_sfx.call("play", "bump", -11.0, 0.08)
+
+
+func _record_visited_cell(r: int, c: int) -> void:
+	var k: String = "%d,%d" % [r, c]
+	if _visited_cells.has(k):
+		return
+	_visited_cells[k] = true
+	_visited_points.append(Data.cell_center_px(r, c))
+	if _fx and _fx.has_method("set_visited_points"):
+		_fx.call("set_visited_points", _visited_points)
+
+
 func _try_step(dr: int, dc: int) -> bool:
 	if won or _is_game_paused() or _is_visual_moving():
 		return false
 	var nr := dragon_row + dr
 	var nc := dragon_col + dc
 	if not Data.can_walk(matrix, nr, nc):
+		_trigger_wall_bump(dr, dc)
 		return false
+	var old_pos: Vector2 = Data.cell_center_px(dragon_row, dragon_col)
 	dragon_row = nr
 	dragon_col = nc
 	facing_dr = dr
 	facing_dc = dc
+	_steps_count += 1
+	_record_visited_cell(dragon_row, dragon_col)
+	if _fx and _fx.has_method("spawn_step_puff"):
+		_fx.call("spawn_step_puff", old_pos, Vector2(float(dc), float(dr)))
+	if _sfx and _sfx.has_method("play"):
+		_sfx.call("play", "step", -13.5, 0.12)
 	_reveal_around_dragon()
 	_update_fog_visual()
 	_update_minimap()
+	_update_nearby_statue_prompt()
 	_sync_landmark_visibility()
+	_refresh_rpg_hud(true)
 	_check_win()
 	_start_step_visual()
 	return true
 
 
-## Public Search API: if facing a statue, reveal its 13×13 brick as explored.
-## Returns statue key on success, "" otherwise.
+## Public Search API: if facing a statue (or orthogonally adjacent to an unsearched one),
+## reveal its 13x13 brick as explored. Returns statue key on success, "" otherwise.
 func try_search() -> String:
 	if won:
 		return ""
@@ -1198,12 +1384,37 @@ func try_search() -> String:
 	var fc := dragon_col + facing_dc
 	var key := Data.statue_key_at(fr, fc)
 	if key == "":
+		## Quality-of-life fallback: check any orthogonal adjacent unsearched statue
+		var dirs: Array[Vector2i] = [Vector2i(0, -1), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(1, 0)]
+		for d in dirs:
+			var cand: String = Data.statue_key_at(dragon_row + d.y, dragon_col + d.x)
+			if cand != "" and not _searched_statues.has(cand):
+				key = cand
+				facing_dr = d.y
+				facing_dc = d.x
+				fr = dragon_row + d.y
+				fc = dragon_col + d.x
+				break
+	if key == "":
 		print("MAZE2D_SEARCH_MISS face=(%d,%d) cell=(%d,%d)" % [facing_dr, facing_dc, fr, fc])
 		return ""
+	var already: bool = _searched_statues.has(key)
+	_searched_statues[key] = true
 	_reveal_statue_brick(key)
 	_update_fog_visual()
 	_update_minimap()
+	_update_nearby_statue_prompt()
 	_sync_landmark_visibility()
+	_refresh_rpg_hud(true)
+	if _fx and _fx.has_method("spawn_statue_wave"):
+		_fx.call("spawn_statue_wave", Data.cell_center_px(fr, fc), 235.0)
+	if _sfx and _sfx.has_method("play"):
+		_sfx.call("play", "statue_awake", -4.5 if not already else -9.0, 0.02)
+	var sector: String = str(STATUE_SECTORS.get(key, "MAP"))
+	if already:
+		_show_toast("%s STATUE ALREADY AWAKENED (%s SECTOR)" % [key.to_upper(), sector], 1.8)
+	else:
+		_show_toast("%s STATUE AWAKENED - %s SECTOR REVEALED!" % [key.to_upper(), sector], 2.8)
 	print("MAZE2D_SEARCH_OK statue=%s brick revealed" % key)
 	return key
 
@@ -1328,12 +1539,26 @@ func _fortress_explored() -> bool:
 
 
 func _sync_landmark_visibility() -> void:
+	var fx_statues: Array = []
 	for child in landmarks_layer.get_children():
 		if not child.has_meta("lm_row"):
 			continue
 		var r: int = int(child.get_meta("lm_row"))
 		var c: int = int(child.get_meta("lm_col"))
-		child.visible = int(fog[r][c]) != FOG_UNKNOWN
+		var vis: bool = int(fog[r][c]) != FOG_UNKNOWN
+		child.visible = vis
+		var key: String = child.name.replace("LM_", "")
+		var searched: bool = _searched_statues.has(key)
+		if child is Sprite2D:
+			(child as Sprite2D).modulate = Color(0.86, 1.0, 0.92, 1.0) if searched else Color(1.0, 1.0, 1.0, 1.0)
+		fx_statues.append({
+			"pos": Data.cell_center_px(r, c),
+			"visible": vis,
+			"searched": searched,
+			"near": (key == _near_statue_key),
+		})
+	if _fx and _fx.has_method("set_statues"):
+		_fx.call("set_statues", fx_statues)
 	fortress_sprite.visible = _fortress_explored() or won
 
 
@@ -1371,7 +1596,7 @@ func is_tree_cell(row: int, col: int) -> bool:
 func _update_minimap() -> void:
 	if _minimap_img == null:
 		return
-	## Content always full 30×30 (explored / visible / unknown rules unchanged).
+	## Content always full 30x30 (explored / visible / unknown rules unchanged).
 	for r in range(Data.SIZE):
 		for c in range(Data.SIZE):
 			_minimap_img.set_pixel(c, r, _minimap_cell_color(r, c))
@@ -1389,7 +1614,8 @@ func _update_minimap() -> void:
 		var lr: int = int(info["row"])
 		var lc: int = int(info["col"])
 		if Data.in_bounds(lr, lc) and int(fog[lr][lc]) != FOG_UNKNOWN:
-			_paint_minimap_world(lr, lc, COLOR_MINI_LANDMARK)
+			var lcol: Color = COLOR_MINI_LANDMARK_SEARCHED if _searched_statues.has(str(key)) else COLOR_MINI_LANDMARK
+			_paint_minimap_world(lr, lc, lcol)
 	_paint_minimap_world(dragon_row, dragon_col, COLOR_MINI_DRAGON)
 	_minimap_tex.update(_minimap_img)
 
@@ -1410,12 +1636,20 @@ func _setup_win_buttons() -> void:
 		return_button.pressed.connect(_on_return_to_menu)
 	if not next_level_button.pressed.is_connected(_on_next_level):
 		next_level_button.pressed.connect(_on_next_level)
+	if _replay_button and not _replay_button.pressed.is_connected(_on_replay_stage):
+		_replay_button.pressed.connect(_on_replay_stage)
 	if has_next_level:
 		next_level_button.visible = true
 		next_level_button.disabled = false
+		if _replay_button:
+			_replay_button.offset_left = 8.0
+			_replay_button.offset_right = 200.0
 	else:
 		next_level_button.visible = false
 		next_level_button.disabled = true
+		if _replay_button:
+			_replay_button.offset_left = -200.0
+			_replay_button.offset_right = 200.0
 
 
 func _on_return_to_menu() -> void:
@@ -1435,6 +1669,12 @@ func _on_next_level() -> void:
 	get_tree().change_scene_to_file(Data.MAZE_SCENE)
 
 
+func _on_replay_stage() -> void:
+	if get_tree():
+		get_tree().paused = false
+		get_tree().reload_current_scene()
+
+
 func _trigger_win() -> void:
 	if won:
 		return
@@ -1444,12 +1684,51 @@ func _trigger_win() -> void:
 	_pad_hold_frames = 0
 	if dpad_root:
 		dpad_root.visible = false
+	if _statue_prompt_panel:
+		_statue_prompt_panel.visible = false
+	if _toast_panel:
+		_toast_panel.visible = false
 	_finish_step_visual()
 	if pause_menu and pause_menu.has_method("set_enabled"):
 		pause_menu.set_enabled(false)
+
+	## Snapshot exploration stats BEFORE revealing the full map for victory
+	var explored_pct: int = clampi(int(round(float(count_explored_or_visible()) * 100.0 / float(Data.SIZE * Data.SIZE))), 1, 100)
+	var statues_found: int = _searched_statues.size()
+	var prev_best: float = Prog.get_best_time("maze", Data.level_id)
+	var is_new_best: bool = (prev_best < 0.0 or _elapsed_sec < prev_best)
+	Prog.record_clear("maze", Data.level_id, _elapsed_sec)
+	var best_after: float = Prog.get_best_time("maze", Data.level_id)
+
+	## Compute 1-3 Classic RPG Golden Stars
+	var stars_earned: int = 1
+	if _elapsed_sec <= 95.0 or statues_found >= 2 or explored_pct >= 45:
+		stars_earned = 2
+	if (_elapsed_sec <= 65.0 and statues_found >= 1) or (statues_found >= 3) or (_elapsed_sec <= 45.0):
+		stars_earned = 3
+
+	if _sfx and _sfx.has_method("play"):
+		_sfx.call("play", "victory", -4.0, 0.0)
+
+	var disp: int = Data.display_level_number()
 	win_panel.visible = true
 	win_label.visible = true
-	win_label.text = WIN_TEXT
+	win_label.text = "STAGE %02d CLEARED!" % disp
+	for i in range(_win_stars.size()):
+		var st_icon: TextureRect = _win_stars[i]
+		if st_icon:
+			st_icon.modulate = Color(1.0, 1.0, 1.0, 1.0) if i < stars_earned else Color(0.26, 0.28, 0.36, 0.42)
+	if _win_best_lbl:
+		if is_new_best:
+			_win_best_lbl.text = "%s  |  NEW BEST TIME: %s!" % [_stage_title(disp).to_upper(), Prog.format_time(_elapsed_sec)]
+			_win_best_lbl.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
+		else:
+			_win_best_lbl.text = "%s  |  Personal Best: %s" % [_stage_title(disp).to_upper(), Prog.format_time(best_after)]
+			_win_best_lbl.add_theme_color_override("font_color", COL_GOLD_SOFT)
+	if _win_stats_lbl:
+		_win_stats_lbl.text = "TIME %s   |   STEPS %d   |   EXPLORED %d%%   |   STATUES %d / 4" % [
+			Prog.format_time(_elapsed_sec), _steps_count, explored_pct, statues_found
+		]
 	_setup_win_buttons()
 	next_level_button.focus_mode = Control.FOCUS_ALL
 	return_button.focus_mode = Control.FOCUS_ALL
@@ -1457,9 +1736,375 @@ func _trigger_win() -> void:
 	_update_fog_visual()
 	_update_minimap()
 	_sync_landmark_visibility()
-	var Prog = preload("res://scripts/game_progress.gd")
-	Prog.record_clear("maze", Data.level_id)
-	print("MAZE2D_WIN at (%d,%d)" % [dragon_row, dragon_col])
+	print("MAZE2D_WIN at (%d,%d) time=%.1fs steps=%d stars=%d" % [dragon_row, dragon_col, _elapsed_sec, _steps_count, stars_earned])
+
+
+## --- Classic RPG Styling, Top HUD, Statue Prompt, Toast & Victory Card ---
+func _stage_title(display_num: int) -> String:
+	var idx: int = clampi(display_num - 1, 0, STAGE_NAMES.size() - 1)
+	return STAGE_NAMES[idx]
+
+
+func _make_rpg_style(bg: Color, border: Color, border_w: int = 2, radius: int = 10, pad_x: int = 12, pad_y: int = 8) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = pad_x
+	sb.content_margin_right = pad_x
+	sb.content_margin_top = pad_y
+	sb.content_margin_bottom = pad_y
+	sb.shadow_color = Color(0, 0, 0, 0.42)
+	sb.shadow_size = 5
+	sb.shadow_offset = Vector2(0, 2)
+	return sb
+
+
+func _style_rpg_button(btn: Button, bg: Color, hover: Color, border: Color, font_col: Color = COL_IVORY, radius: int = 10, border_w: int = 2) -> void:
+	if btn == null:
+		return
+	btn.add_theme_stylebox_override("normal", _make_rpg_style(bg, border, border_w, radius, 12, 6))
+	btn.add_theme_stylebox_override("hover", _make_rpg_style(hover, COL_GOLD_BRIGHT, border_w, radius, 12, 6))
+	btn.add_theme_stylebox_override("pressed", _make_rpg_style(COL_NAVY_PRESS, COL_GOLD, border_w, radius, 12, 6))
+	btn.add_theme_stylebox_override("focus", _make_rpg_style(hover, COL_GOLD_BRIGHT, border_w, radius, 12, 6))
+	btn.add_theme_color_override("font_color", font_col)
+	btn.add_theme_color_override("font_hover_color", font_col if font_col.r < 0.2 else COL_GOLD_BRIGHT)
+	btn.add_theme_color_override("font_pressed_color", font_col)
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+
+func _add_inner_gold_hairline(parent: Control) -> void:
+	var inner := Panel.new()
+	inner.set_anchors_preset(Control.PRESET_FULL_RECT)
+	inner.offset_left = 4.0
+	inner.offset_top = 4.0
+	inner.offset_right = -4.0
+	inner.offset_bottom = -4.0
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0, 0, 0, 0)
+	sb.border_color = Color(COL_GOLD_BRIGHT.r, COL_GOLD_BRIGHT.g, COL_GOLD_BRIGHT.b, 0.45)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(6)
+	inner.add_theme_stylebox_override("panel", sb)
+	parent.add_child(inner)
+
+
+func _setup_rpg_hud() -> void:
+	var ui: CanvasLayer = $UI
+	## Royal Navy & Gold Top HUD Plaque (cleanly right of Pause button, well left of Minimap)
+	_hud_panel = Panel.new()
+	_hud_panel.name = "RpgHudPanel"
+	_hud_panel.anchor_left = 0.0
+	_hud_panel.anchor_right = 0.0
+	_hud_panel.anchor_top = 0.0
+	_hud_panel.anchor_bottom = 0.0
+	_hud_panel.offset_left = 116.0
+	_hud_panel.offset_top = 10.0
+	_hud_panel.offset_right = 566.0
+	_hud_panel.offset_bottom = 66.0
+	_hud_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_panel.z_index = 14
+	_hud_panel.add_theme_stylebox_override("panel", _make_rpg_style(COL_NAVY_DARK, COL_GOLD, 2, 10, 0, 0))
+	ui.add_child(_hud_panel)
+	_add_inner_gold_hairline(_hud_panel)
+
+	var hbox := HBoxContainer.new()
+	hbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hbox.offset_left = 12.0
+	hbox.offset_right = -12.0
+	hbox.offset_top = 6.0
+	hbox.offset_bottom = -6.0
+	hbox.add_theme_constant_override("separation", 10)
+	hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_panel.add_child(hbox)
+
+	var crest_tex: Texture2D = Tex.load_texture(RPG_ICON_MAZE) if Tex.file_ok(RPG_ICON_MAZE) else null
+	if crest_tex:
+		var cw := CenterContainer.new()
+		cw.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var ci := TextureRect.new()
+		ci.texture = crest_tex
+		ci.custom_minimum_size = Vector2(30, 30)
+		ci.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ci.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ci.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cw.add_child(ci)
+		hbox.add_child(cw)
+
+	var vb := VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_theme_constant_override("separation", 1)
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hbox.add_child(vb)
+
+	var disp: int = Data.display_level_number()
+	var biome: Dictionary = BIOMES[_biome_id]
+	_hud_title_lbl = Label.new()
+	_hud_title_lbl.text = "STAGE %02d: %s  |  %s" % [disp, _stage_title(disp).to_upper(), str(biome["name"])]
+	_hud_title_lbl.add_theme_font_size_override("font_size", 13)
+	_hud_title_lbl.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
+	_hud_title_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.10))
+	_hud_title_lbl.add_theme_constant_override("outline_size", 3)
+	_hud_title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(_hud_title_lbl)
+
+	_hud_stats_lbl = Label.new()
+	_hud_stats_lbl.add_theme_font_size_override("font_size", 12)
+	_hud_stats_lbl.add_theme_color_override("font_color", COL_IVORY)
+	_hud_stats_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.10))
+	_hud_stats_lbl.add_theme_constant_override("outline_size", 2)
+	_hud_stats_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(_hud_stats_lbl)
+
+	## Reposition HintLabel neatly at bottom-right so it never clashes with Pause, HUD, or Joystick
+	hint_label.anchor_left = 0.0
+	hint_label.anchor_right = 1.0
+	hint_label.anchor_top = 1.0
+	hint_label.anchor_bottom = 1.0
+	hint_label.offset_left = 250.0
+	hint_label.offset_right = -18.0
+	hint_label.offset_top = -30.0
+	hint_label.offset_bottom = -8.0
+	hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hint_label.add_theme_font_size_override("font_size", 13)
+	hint_label.add_theme_color_override("font_color", Color(0.92, 0.90, 0.80, 0.88))
+	hint_label.text = HINT_TEXT
+	hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	## Floating Statue Proximity Prompt Pill (bottom-center, visible when next to unsearched statue)
+	_statue_prompt_panel = Panel.new()
+	_statue_prompt_panel.name = "StatuePromptPanel"
+	_statue_prompt_panel.anchor_left = 0.5
+	_statue_prompt_panel.anchor_right = 0.5
+	_statue_prompt_panel.anchor_top = 1.0
+	_statue_prompt_panel.anchor_bottom = 1.0
+	_statue_prompt_panel.offset_left = -210.0
+	_statue_prompt_panel.offset_right = 210.0
+	_statue_prompt_panel.offset_top = -82.0
+	_statue_prompt_panel.offset_bottom = -42.0
+	_statue_prompt_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_statue_prompt_panel.z_index = 18
+	_statue_prompt_panel.visible = false
+	_statue_prompt_panel.add_theme_stylebox_override("panel", _make_rpg_style(Color(0.08, 0.16, 0.30, 0.95), COL_GOLD_BRIGHT, 2, 16, 0, 0))
+	ui.add_child(_statue_prompt_panel)
+
+	_statue_prompt_lbl = Label.new()
+	_statue_prompt_lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_statue_prompt_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_statue_prompt_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_statue_prompt_lbl.add_theme_font_size_override("font_size", 14)
+	_statue_prompt_lbl.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
+	_statue_prompt_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.10))
+	_statue_prompt_lbl.add_theme_constant_override("outline_size", 3)
+	_statue_prompt_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_statue_prompt_panel.add_child(_statue_prompt_lbl)
+
+	## Floating Toast Banner (top-center, for statue awakenings)
+	_toast_panel = Panel.new()
+	_toast_panel.name = "MazeToastPanel"
+	_toast_panel.anchor_left = 0.5
+	_toast_panel.anchor_right = 0.5
+	_toast_panel.anchor_top = 0.0
+	_toast_panel.anchor_bottom = 0.0
+	_toast_panel.offset_left = -240.0
+	_toast_panel.offset_right = 240.0
+	_toast_panel.offset_top = 76.0
+	_toast_panel.offset_bottom = 116.0
+	_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toast_panel.z_index = 25
+	_toast_panel.visible = false
+	_toast_panel.add_theme_stylebox_override("panel", _make_rpg_style(COL_NAVY_DARK, COL_GOLD_BRIGHT, 2, 12, 0, 0))
+	ui.add_child(_toast_panel)
+
+	_toast_lbl = Label.new()
+	_toast_lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_toast_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toast_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_toast_lbl.add_theme_font_size_override("font_size", 15)
+	_toast_lbl.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
+	_toast_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.10))
+	_toast_lbl.add_theme_constant_override("outline_size", 3)
+	_toast_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toast_panel.add_child(_toast_lbl)
+
+
+func _refresh_rpg_hud(force: bool) -> void:
+	if _hud_stats_lbl == null:
+		return
+	var sec_i: int = int(_elapsed_sec)
+	if not force and sec_i == _last_hud_sec:
+		return
+	_last_hud_sec = sec_i
+	var pct: int = clampi(int(round(float(count_explored_or_visible()) * 100.0 / float(Data.SIZE * Data.SIZE))), 1, 100)
+	_hud_stats_lbl.text = "TIME %s  |  STEPS %d  |  EXPLORED %d%%  |  STATUES %d/4" % [
+		Prog.format_time(_elapsed_sec), _steps_count, pct, _searched_statues.size()
+	]
+
+
+func _update_nearby_statue_prompt() -> void:
+	var found: String = ""
+	if not won:
+		var dirs: Array[Vector2i] = [Vector2i(0, -1), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(1, 0)]
+		for d in dirs:
+			var cand: String = Data.statue_key_at(dragon_row + d.y, dragon_col + d.x)
+			if cand != "" and not _searched_statues.has(cand):
+				found = cand
+				break
+	_near_statue_key = found
+	if found != "" and not _hinted_statues.has(found):
+		_hinted_statues[found] = true
+		if _sfx and _sfx.has_method("play"):
+			_sfx.call("play", "statue_hint", -7.5, 0.04)
+	if _statue_prompt_panel and _statue_prompt_lbl:
+		if found != "":
+			_statue_prompt_lbl.text = "Press SPACE / Tap Search to awaken %s STATUE!" % found.to_upper()
+			_statue_prompt_panel.visible = true
+		else:
+			_statue_prompt_panel.visible = false
+
+
+func _show_toast(msg: String, duration: float = 2.4) -> void:
+	if _toast_panel == null or _toast_lbl == null:
+		return
+	_toast_lbl.text = msg
+	_toast_panel.visible = true
+	_toast_panel.modulate.a = 1.0
+	_toast_timer = duration
+
+
+func _update_toast(delta: float) -> void:
+	if _toast_panel == null or not _toast_panel.visible:
+		return
+	_toast_timer -= delta
+	if _toast_timer <= 0.0:
+		_toast_panel.visible = false
+	elif _toast_timer < 0.45:
+		_toast_panel.modulate.a = clampf(_toast_timer / 0.45, 0.0, 1.0)
+
+
+func _setup_rpg_win_panel() -> void:
+	if win_panel == null or _win_card != null:
+		return
+	var dim: ColorRect = win_panel.get_node_or_null("Dim") as ColorRect
+	if dim:
+		dim.color = Color(0.02, 0.05, 0.12, 0.68)
+
+	_win_card = Panel.new()
+	_win_card.name = "WinCard"
+	_win_card.anchor_left = 0.5
+	_win_card.anchor_right = 0.5
+	_win_card.anchor_top = 0.5
+	_win_card.anchor_bottom = 0.5
+	_win_card.offset_left = -256.0
+	_win_card.offset_right = 256.0
+	_win_card.offset_top = -182.0
+	_win_card.offset_bottom = 182.0
+	_win_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_win_card.add_theme_stylebox_override("panel", _make_rpg_style(COL_NAVY_DARK, COL_GOLD, 3, 14, 0, 0))
+	win_panel.add_child(_win_card)
+	win_panel.move_child(_win_card, 1)
+	_add_inner_gold_hairline(_win_card)
+
+	## Position existing WinLabel cleanly at top of WinCard (preserves exact scene path UI/WinPanel/WinLabel)
+	win_label.anchor_left = 0.5
+	win_label.anchor_right = 0.5
+	win_label.anchor_top = 0.5
+	win_label.anchor_bottom = 0.5
+	win_label.offset_left = -236.0
+	win_label.offset_right = 236.0
+	win_label.offset_top = -164.0
+	win_label.offset_bottom = -114.0
+	win_label.add_theme_font_size_override("font_size", 32)
+	win_label.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
+	win_label.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.10))
+	win_label.add_theme_constant_override("outline_size", 6)
+
+	## 3 Sculpted Golden Star Icons inside WinCard
+	var star_row := HBoxContainer.new()
+	star_row.name = "StarsRow"
+	star_row.anchor_left = 0.0
+	star_row.anchor_right = 1.0
+	star_row.anchor_top = 0.0
+	star_row.anchor_bottom = 0.0
+	star_row.offset_top = 74.0
+	star_row.offset_bottom = 128.0
+	star_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	star_row.add_theme_constant_override("separation", 16)
+	star_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_win_card.add_child(star_row)
+	_win_stars.clear()
+	var star_tex: Texture2D = Tex.load_texture(QUEST_STAR_TEX) if Tex.file_ok(QUEST_STAR_TEX) else null
+	for i in range(3):
+		var st := TextureRect.new()
+		st.texture = star_tex
+		st.custom_minimum_size = Vector2(46, 46)
+		st.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		st.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		st.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		star_row.add_child(st)
+		_win_stars.append(st)
+
+	_win_best_lbl = Label.new()
+	_win_best_lbl.anchor_left = 0.0
+	_win_best_lbl.anchor_right = 1.0
+	_win_best_lbl.offset_left = 18.0
+	_win_best_lbl.offset_right = -18.0
+	_win_best_lbl.offset_top = 138.0
+	_win_best_lbl.offset_bottom = 168.0
+	_win_best_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_win_best_lbl.add_theme_font_size_override("font_size", 16)
+	_win_best_lbl.add_theme_color_override("font_color", COL_GOLD_BRIGHT)
+	_win_best_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_win_card.add_child(_win_best_lbl)
+
+	_win_stats_lbl = Label.new()
+	_win_stats_lbl.anchor_left = 0.0
+	_win_stats_lbl.anchor_right = 1.0
+	_win_stats_lbl.offset_left = 18.0
+	_win_stats_lbl.offset_right = -18.0
+	_win_stats_lbl.offset_top = 172.0
+	_win_stats_lbl.offset_bottom = 204.0
+	_win_stats_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_win_stats_lbl.add_theme_font_size_override("font_size", 14)
+	_win_stats_lbl.add_theme_color_override("font_color", COL_IVORY)
+	_win_stats_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_win_card.add_child(_win_stats_lbl)
+
+	## Style existing NextLevelButton & ReturnButton + add ReplayButton
+	next_level_button.text = "NEXT STAGE >"
+	next_level_button.offset_left = -200.0
+	next_level_button.offset_right = -8.0
+	next_level_button.offset_top = 48.0
+	next_level_button.offset_bottom = 96.0
+	next_level_button.add_theme_font_size_override("font_size", 18)
+	_style_rpg_button(next_level_button, Color(0.80, 0.58, 0.16, 1.0), Color(0.95, 0.72, 0.22, 1.0), COL_GOLD_BRIGHT, Color(0.06, 0.08, 0.12), 10, 3)
+
+	_replay_button = Button.new()
+	_replay_button.name = "ReplayButton"
+	_replay_button.text = "REPLAY"
+	_replay_button.anchor_left = 0.5
+	_replay_button.anchor_right = 0.5
+	_replay_button.anchor_top = 0.5
+	_replay_button.anchor_bottom = 0.5
+	_replay_button.offset_left = 8.0
+	_replay_button.offset_right = 200.0
+	_replay_button.offset_top = 48.0
+	_replay_button.offset_bottom = 96.0
+	_replay_button.focus_mode = Control.FOCUS_NONE
+	_replay_button.add_theme_font_size_override("font_size", 18)
+	_style_rpg_button(_replay_button, COL_NAVY_MID, COL_NAVY_HOVER, COL_GOLD, COL_GOLD_SOFT, 10, 2)
+	win_panel.add_child(_replay_button)
+
+	return_button.text = "MAIN MENU"
+	return_button.offset_left = -200.0
+	return_button.offset_right = 200.0
+	return_button.offset_top = 108.0
+	return_button.offset_bottom = 152.0
+	return_button.add_theme_font_size_override("font_size", 17)
+	_style_rpg_button(return_button, COL_NAVY_MID, COL_NAVY_HOVER, COL_GOLD, COL_IVORY, 10, 2)
 
 
 func _reveal_all() -> void:
